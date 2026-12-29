@@ -24,6 +24,8 @@ struct Player {
     bool missing = false;   // reported not having the song in focus (State::focus)
     bool away = false;      // lost their connection; the server holds their place for about a minute
     int wins = 0;           // rounds won in this room (session scoreboard)
+
+    bool BlocksStart(int hostId) const { return id != hostId && !away && !ready && !missing; }
 };
 
 struct Pick {

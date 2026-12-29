@@ -690,7 +690,7 @@ void PlayerMenu(const Ctx& c, const mp::State& s, int& menuPlayer, RoomAction& a
             st.spacing = 1;
             st.color = IM_COL32(200, 215, 230, 255);
             Text(m, x + 22, y + 14, p->name.c_str(), st);
-            if (SmallButton(m, x + 18, y + 50, "Give host", 201)) {
+            if (!p->away && SmallButton(m, x + 18, y + 50, "Give host", 201)) {
                 action = { RoomAction::GiveHost, p->id };
                 ImGui::CloseCurrentPopup();
             }

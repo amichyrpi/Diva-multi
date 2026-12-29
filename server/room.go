@@ -101,7 +101,9 @@ func (r *Room) findID(id int) *member {
 
 func (r *Room) broadcast(msg []byte) {
 	for _, m := range r.members {
-		m.c.Send(msg)
+		if !m.away {
+			m.c.Send(msg)
+		}
 	}
 }
 
@@ -178,7 +180,7 @@ func (r *Room) Join(c *Client) {
 	}
 	c.name = r.uniqueName(c.baseName)
 	r.members = append(r.members, &member{c: c, havePV: -1})
-	if len(r.members) == 1 {
+	if r.host == 0 {
 		r.host = c.id
 	}
 	log.Printf("room %q: %s joined (%d players)", r.name, c.name, len(r.members))
@@ -220,19 +222,20 @@ func (r *Room) Detach(c *Client) bool {
 	log.Printf("room %q: %s lost connection (%d players)", r.name, c.name, len(r.members))
 	r.system("%s lost connection", c.name)
 	if r.host == c.id {
-		r.passHost(c)
+		r.passHost()
 	}
 	m.expiry = time.AfterFunc(r.hub.grace(), func() { r.expire(m) })
 	r.broadcastState()
 	return true
 }
 
-// passHost gives the host role to the first connected member other than `from` (nobody if they are all away).
-func (r *Room) passHost(from *Client) {
+// The old host has left or detached. If everyone is away, the first join or resume takes over.
+func (r *Room) passHost() {
+	r.host = 0
+	r.hover = -1
 	for _, m := range r.members {
-		if m.c != from && !m.away {
+		if !m.away {
 			r.host = m.c.id
-			r.hover = -1 // the new host's game reports its own highlight
 			r.system("%s is now the host", m.c.name)
 			return
 		}
@@ -260,7 +263,7 @@ func (r *Room) expire(m *member) {
 
 // Resume puts new connection c in the place of old, a member who dropped (or whose connection is half dead): same id
 // and name, round state kept. It sends c its welcome and the room. False if old isn't a member of this room.
-func (r *Room) Resume(old, c *Client) bool {
+func (r *Room) Resume(old, c *Client, noStart bool) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	m := r.find(old)
@@ -274,12 +277,24 @@ func (r *Room) Resume(old, c *Client) bool {
 	m.away = false
 	m.c = c
 	c.id, c.name, c.baseName = old.id, old.name, old.baseName
+	if r.host == 0 {
+		r.host = c.id
+	}
 	old.superseded.Store(true)
 	go old.conn.CloseNow()
 
 	log.Printf("room %q: %s resumed (%d players)", r.name, c.name, len(r.members))
 	c.Send(encode("welcome", WelcomeMsg{ID: c.id, Version: ProtocolVersion, Token: old.token, Server: ServerVersion}))
 	r.system("%s reconnected", c.name)
+	// A half-open socket can look connected at start even though the game never got the launch block.
+	if noStart && r.state == StatePlaying && m.playing && !m.finished {
+		m.playing = false
+		r.checkRoundOver()
+		if r.state == StateLobby {
+			return true // checkRoundOver already sent the results and room
+		}
+		r.checkAllLoaded()
+	}
 	r.broadcastState()
 	if r.state == StatePlaying && r.goSent && m.playing && !m.finished {
 		c.Send(encode("go", struct{}{})) // the barrier was released while they were away
@@ -322,13 +337,17 @@ func (r *Room) remove(c *Client, how string) bool {
 	r.members = append(r.members[:idx], r.members[idx+1:]...)
 	log.Printf("room %q: %s %s (%d players)", r.name, c.name, how, len(r.members))
 
-	if len(r.members) > 0 {
+	if len(r.members) == 0 {
+		// Join may replace the last away member while keeping the room open.
+		r.host = 0
+		r.hover = -1
+		if r.state == StatePlaying {
+			r.checkRoundOver()
+		}
+	} else {
 		r.system("%s %s", c.name, how)
 		if r.host == c.id {
-			r.passHost(c)
-			if r.host == c.id { // everyone left is away: still better than a host who is gone
-				r.host = r.members[0].c.id
-			}
+			r.passHost()
 		}
 		if r.state == StatePlaying {
 			r.checkAllLoaded()
@@ -371,15 +390,23 @@ func (r *Room) Handle(c *Client, env Envelope) {
 			c.SendError("only the host can do that")
 		case target == nil || target.c == c:
 			c.SendError("no such player")
+		case env.Type == "host" && target.away:
+			c.SendError("cannot give host to a disconnected player")
 		case env.Type == "host":
 			r.host = target.c.id
 			r.hover = -1
 			r.system("%s is now the host", target.c.name)
 			r.broadcastState()
 		default:
-			target.c.Send(encode("kicked", KickedMsg{Room: r.name}))
 			r.remove(target.c, "was kicked")
-			r.hub.enterLobby(target.c) // back to the room list
+			if target.away {
+				// There is no longer a read loop to clean up after the cancelled expiry.
+				r.hub.setAvatar(target.c.id, nil)
+				r.hub.dropSession(target.c)
+			} else {
+				target.c.Send(encode("kicked", KickedMsg{Room: r.name}))
+				r.hub.enterLobby(target.c)
+			}
 		}
 
 	case "hover":
@@ -604,9 +631,10 @@ func (r *Room) startRound(isHost, force bool) string {
 	if r.pick == nil {
 		return "pick a song first"
 	}
-	// Players known not to have the song sit the round out (and aren't waited for).
+	// A player already away cannot receive the launch block. Keep their slot for the next song.
+	// Players who disconnect after the start keep their participation and can resume mid-song.
 	for _, m := range r.members {
-		if !force && m.c.id != r.host && !m.ready && !m.lacks(r.pick.PV) {
+		if !force && m.c.id != r.host && !m.ready && !m.away && !m.lacks(r.pick.PV) {
 			return m.c.name + " is not ready"
 		}
 	}
@@ -618,7 +646,7 @@ func (r *Room) startRound(isHost, force bool) string {
 	r.goAt = time.Time{}
 	r.hover = -1
 	for _, m := range r.members {
-		m.playing, m.finished, m.ready, m.loaded = !m.lacks(r.pick.PV), false, false, false
+		m.playing, m.finished, m.ready, m.loaded = !m.away && !m.lacks(r.pick.PV), false, false, false
 		m.live, m.result = Score{}, nil
 		m.lastScore = time.Time{}
 		m.startKnown, m.started = false, false

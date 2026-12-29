@@ -229,6 +229,7 @@ static void ConnectTo(const std::string& server, int port)
     s_lastServer = server;
     s_lastPort = port;
     s_resumeToken.clear(); // a connection chosen by the player starts a new session
+    s_hostStartSent = s_hostStartAbandoned = false;
     Endpoint ep = ParseServer(server, port);
     s_endpoint = ep;
     s = State{};
@@ -295,7 +296,7 @@ static void ClearRoom()
     s.hover = s.focus = -1;
     s.hoverTitle.clear();
     s.hoverDifficulty = s.hoverEdition = -1;
-    s_hostStartSent = false;
+    s_hostStartSent = s_hostStartAbandoned = false;
     s_haveReported.clear();
     s_hoverSent = -2;
     DisarmBarrier();
@@ -308,6 +309,18 @@ void SendChat(const std::string& text)
 }
 
 // ---- incoming ----
+
+static void ResetRound()
+{
+    s.scores.clear();
+    s.scoresAt = 0;
+    s.showResults = false;
+    s_finishSent = false;
+    s.finishedSelf = false;
+    s_lastScoreSent = 0;
+    s_toldLeftOut = false;
+    s.loadedAt = 0;
+}
 
 static void OnRoom(const json& d)
 {
@@ -381,7 +394,11 @@ static void OnRoom(const json& d)
             launch::PlayGameSound("se_ft_custom_item_01"); // the game's "item gained" sound
     }
     // Our start was heard (this room update says the round is on) even if its echo was lost with the connection.
-    if (s_hostStartSent && IsHost() && s.roomState == "playing") {
+    const Player* me = Me();
+    if ((s_hostStartSent || s_hostStartAbandoned) && s.roomState == "playing" && me && me->playing) {
+        ResetRound();
+        // The server may have passed host to another player during our disconnect.
+        s_hostStartAbandoned = false;
         s_hostStartSent = false;
         s.inRound = true;
         Log("mp: the room is playing: our start was received");
@@ -426,14 +443,7 @@ static void OnStart(const json& d)
         AddChat(ChatLine::Error, "", "Received an invalid song from the server.");
         return;
     }
-    s.scores.clear();
-    s.scoresAt = 0;
-    s.showResults = false;
-    s_finishSent = false;
-    s.finishedSelf = false;
-    s_lastScoreSent = 0;
-    s_toldLeftOut = false;
-    s.loadedAt = 0;
+    ResetRound();
 
     if (s_hostStartSent) {
         // Echo of our own start: the host's song is already loading.
@@ -509,18 +519,21 @@ static void Handle(const std::string& raw)
 
     if (type == "welcome") {
         int id = d.value("id", -1);
-        s_resumeToken = d.value("token", "");
+        // Numeric IDs restart at 1 on a fresh server. Only a successful resume keeps the token.
+        const std::string token = d.value("token", "");
+        const bool resumed = id == s.myId && !token.empty() && token == s_resumeToken;
+        s_resumeToken = token;
         s.serverVersion = d.value("server", "");
         if (s.reconnecting) {
             s.reconnecting = false;
             s.connLostAt = 0;
-            if (id == s.myId) {
+            if (resumed) {
                 Log("mp: reconnected, resumed as player %d", id);
                 AddChat(ChatLine::System, "", "Reconnected.");
                 // Things we said while the socket was dead are gone; the server ignores repeats.
                 if (s_finishSent && s.inRound && !s_finishResult.is_null())
                     Send("finish", { { "result", s_finishResult } });
-                if (s_loadedSent && !s_goReceived)
+                if (s.inRound && s_loadedSent && !s_goReceived)
                     Send("loaded");
                 return;
             }
@@ -674,6 +687,7 @@ void OnGameEvent(const GameEvent& e)
             SendFinish(true);
         break;
     case GameEventType::SongEnded:
+        s_hostStartAbandoned = false;
         if (s.inRound)
             SendFinish(false); // quit before the result screen (no-op if already sent)
         break;
@@ -701,7 +715,7 @@ static bool EvaluateStart()
     std::string waiting;
     int count = 0;
     for (const Player& p : s.players)
-        if (p.id != s.myId && !p.ready && !p.missing) { // the same players the server waits for
+        if (p.BlocksStart(s.hostId)) { // the same players the server waits for
             if (count++ < 3)
                 waiting += (waiting.empty() ? "" : ", ") + p.name;
         }
@@ -818,8 +832,11 @@ void Tick()
                 { "resumable", true } }; // we reconnect with the token: the server may hold our slot after a drop
             if (const std::string& avatar = ui::OwnAvatarBase64(); !avatar.empty())
                 hello["avatar"] = avatar; // avatar.png from the mod folder, for players without (or instead of) Steam's
-            if (s.reconnecting)
+            if (s.reconnecting) {
                 hello["resume"] = s_resumeToken;
+                // The connection may have died before the server knew we missed the launch.
+                hello["noStart"] = !s.inRound && !s.startPending && !s_hostStartSent && !s_hostStartAbandoned;
+            }
             Send("hello", std::move(hello));
         } else if (status == net::WsClient::Status::Disconnected && s.conn != Conn::Offline) {
             std::string err = s_ws.LastError();
@@ -838,6 +855,9 @@ void Tick()
                 s_nextAttempt = now + 1000;
                 AddChat(ChatLine::System, "", "Connection lost, reconnecting...");
             } else {
+                // No further online ticks will run the loading timeout after we give up.
+                DisarmBarrier();
+                s_hostStartSent = false;
                 s_resumeToken.clear();
                 s = State{};
                 if (wasOnline) {

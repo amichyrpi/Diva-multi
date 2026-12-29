@@ -70,7 +70,7 @@ func (h *Hub) dropSession(c *Client) {
 
 // resume gives c the place of the dropped connection that was issued token: same id, name and room slot. It sends
 // c its welcome and the room, and reports false (touching nothing) if there is nothing to resume.
-func (h *Hub) resume(c *Client, token string) bool {
+func (h *Hub) resume(c *Client, token string, noStart bool) bool {
 	h.smu.Lock()
 	old := h.sessions[token]
 	h.smu.Unlock()
@@ -86,7 +86,7 @@ func (h *Hub) resume(c *Client, token string) bool {
 	h.mu.Unlock()
 
 	for _, r := range rooms {
-		if !r.Resume(old, c) {
+		if !r.Resume(old, c, noStart) {
 			continue
 		}
 		c.room = r

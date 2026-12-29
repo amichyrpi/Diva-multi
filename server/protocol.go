@@ -31,6 +31,7 @@ type HelloMsg struct {
 	// Resumable: this client reconnects and sends Resume, so its room slot is held after a dropped connection.
 	// Without it (older clients) a dropped player is removed at once, as before.
 	Resumable bool `json:"resumable,omitempty"`
+	NoStart   bool `json:"noStart,omitempty"` // resuming without a local launch: sit out a start missed in transit
 }
 
 type JoinMsg struct {

@@ -200,7 +200,7 @@ func (c *Client) handle(env Envelope) {
 		a, ok := parseAvatar(m.Avatar)
 		c.hasAvatar = ok
 		// A reconnecting player takes over their old slot (same id, name and round state).
-		resumed := m.Resume != "" && c.room == nil && c.hub.resume(c, m.Resume)
+		resumed := m.Resume != "" && c.room == nil && c.hub.resume(c, m.Resume, m.NoStart)
 		if ok {
 			c.hub.setAvatar(c.id, &a)
 		} else {

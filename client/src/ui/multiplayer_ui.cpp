@@ -322,7 +322,7 @@ static void DrawPlayers(const mp::State& s)
         if (mp::IsHost() && p.id != s.myId && ImGui::BeginPopupContextItem("player")) {
             ImGui::TextColored(Dim, "%s", p.name.c_str());
             ImGui::Separator();
-            if (ImGui::MenuItem("Give host"))
+            if (ImGui::MenuItem("Give host", nullptr, false, !p.away))
                 mp::GiveHost(p.id);
             if (ImGui::MenuItem("Kick"))
                 mp::Kick(p.id);
@@ -447,7 +447,7 @@ static void DrawRoundStatus(const mp::State& s)
 
     int notReady = 0;
     for (const mp::Player& p : s.players)
-        if (p.id != s.hostId && !p.ready && !p.missing)
+        if (p.BlocksStart(s.hostId))
             notReady++;
 
     if (mp::IsHost()) {
@@ -553,7 +553,7 @@ static std::string RoomStatus(const mp::State& s, RoomView::Tone& tone)
     }
     int notReady = 0;
     for (const mp::Player& p : s.players)
-        if (p.id != s.hostId && !p.ready && !p.missing)
+        if (p.BlocksStart(s.hostId))
             notReady++;
     if (mp::IsHost()) {
         if (notReady) {
