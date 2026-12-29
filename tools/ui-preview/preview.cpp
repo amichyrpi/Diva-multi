@@ -1,7 +1,7 @@
 // Renders the in-game leaderboard offscreen (D3D11 WARP) over a game screenshot and saves PNGs,
 // so the overlay's look can be checked without launching the game.
 //
-//   ui-preview.exe <background.png> <avatars dir> <out dir> [room|test] [sprite pack dir]
+//   ui-preview.exe <background.png> <avatars dir> <out dir> [room|test|menu|modes|fade|footer|lan|results|address] [sprite pack dir]
 //
 // The sprite pack (the game's decoded UI sheets + font tables) is made locally by a research script and never
 // committed or shipped; without it, game sprites and the game font are simply missing from the render.
@@ -15,6 +15,8 @@
 #include <string>
 
 #include <imgui.h>
+#include <algorithm>
+#include <vector>
 #include <imgui_impl_dx11.h>
 
 #include "core/config.h"
@@ -148,7 +150,7 @@ int main(int argc, char** argv)
     g_avatarDir = argv[2];
     const std::string mode = argc > 4 ? argv[4] : "";
     const bool roomMode = mode == "room", testMode = mode == "test";
-    const bool connectMode = mode == "connect" || mode == "connect2", hosting = mode == "connect2";
+    const bool connectMode = mode == "lan" || mode == "connect" || mode == "connect2", hosting = mode == "connect2";
     std::string outDir = argv[3];
 
     int bgW = 0, bgH = 0;
@@ -206,12 +208,14 @@ int main(int argc, char** argv)
         io.Fonts->AddFontFromMemoryTTF((void*)f.data, f.size, md::ui::CardNameFontPx(h), &cfg, f.ranges);
     }
     const char* rounded = "C:\\Windows\\Fonts\\ARLRDBD.TTF";
+    if (GetFileAttributesA(rounded) == INVALID_FILE_ATTRIBUTES) rounded = "C:\\Windows\\Fonts\\segoeuib.ttf";
     g_fonts.sceneTitle = io.Fonts->AddFontFromFileTTF(rounded, md::ui::SceneTitlePx(h));
     g_fonts.sceneButton = io.Fonts->AddFontFromFileTTF(rounded, md::ui::SceneButtonPx(h));
     g_fonts.sceneText = io.Fonts->AddFontFromFileTTF(rounded, md::ui::SceneTextPx(h));
     g_fonts.sceneSmall = io.Fonts->AddFontFromFileTTF(rounded, md::ui::SceneSmallPx(h));
     g_fonts.hintTitle = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", md::ui::HintTitleFontPx(h));
     g_fonts.hintLine = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", md::ui::HintLineFontPx(h));
+    md::ui::LoadMenuFonts(g_fonts, h);
     ImGui_ImplDX11_Init(g_device, ctx);
     if (argc > 5 && !md::ui::sprites::LoadPack(argv[5]))
         fprintf(stderr, "can't load the sprite pack in %s\n", argv[5]);
@@ -223,6 +227,7 @@ int main(int argc, char** argv)
         float k = (float)bgH / 1080.0f, ox = (bgW - 1920 * k) / 2;
         // Second capture: Settings clicked (its menu open).
         io.MousePos = frame < 60 ? ImVec2(ox + 400 * k, 330 * k) : ImVec2(ox + 1580 * k, 780 * k);
+        if (mode == "menu" && frame >= 60) io.MousePos = ImVec2(ox + 554*k, 586*k);
         io.MouseDown[0] = roomMode && frame == 61;
         if (connectMode)
             io.MousePos = hosting ? ImVec2(ox + 500 * k, 437 * k) : ImVec2(ox + 500 * k, 700 * k); // a room / Join
@@ -230,18 +235,68 @@ int main(int argc, char** argv)
         ImGui_ImplDX11_NewFrame();
         ImGui::NewFrame();
         ImGui::GetBackgroundDrawList()->AddImage((ImTextureID)bgTex.srv, ImVec2(0, 0), io.DisplaySize);
-        if (connectMode) {
+        if (mode == "fade") {
+            // Two native menu transitions, one over white and one over black.
+            ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0,0),io.DisplaySize,
+                frame < 7 ? IM_COL32_WHITE : IM_COL32_BLACK);
+            md::menu::Row row{true,false,564,586};
+            row.opacity = 1.f - float(frame % 7)/6.f;
+            md::ui::DrawMultiplayerRow(row, true, true);
+        } else if (mode == "footer") {
+            // Only the baked title field may change on the game footer.
+            ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0,0),io.DisplaySize,
+                frame < 60 ? IM_COL32_BLACK : IM_COL32_WHITE);
+            int choice = frame < 60 ? 0 : 1;
+            md::ui::ModeLayout layout;
+            layout.native = true;
+            layout.x[0] = layout.x[1] = 960;
+            layout.y[0] = 388;
+            layout.y[1] = 536;
+            layout.focused = choice;
+            md::ui::DrawModeTitle(frame < 60);
+            md::ui::DrawModeChoice(frame < 60, choice, false, false, false, layout);
+            md::menu::Row frozen{true,false,564,586};
+            frozen.dim = 1;
+            frozen.answers[0] = {520,468,572};
+            frozen.answers[1] = {520,616,720};
+            md::ui::DrawMultiplayerRow(frozen, true, true);
+        } else if (mode == "menu") {
+            md::ui::DrawMultiplayerRow({true,true,517,406}, true);
+            md::ui::DrawMultiplayerRow({true,false,564,586}, false);
+        } else if (mode == "modes") {
+            using md::ui::ModeAction;
+            static int choice = 0;
+            auto action = md::ui::DrawModeChoice(true, choice, frame == 60, frame == 59 || frame == 61, frame == 68);
+            auto expected = frame == 59 ? ModeAction::Local : frame == 61 ? ModeAction::Online
+                : frame == 68 ? ModeAction::Back : ModeAction::None;
+            if (action != expected) {
+                fprintf(stderr, "mode selection failed on frame %d\n", frame);
+                return 3;
+            }
+        } else if (mode == "address") {
+            static std::string url = "wss://example.test", token = "preview-only";
+            md::ui::DrawAddressSetup(true, url, token);
+        } else if (mode == "results") {
+            auto state = FakeRoom();
+            for (const auto& p : state.players)
+                state.results.push_back({p.id,(int)state.results.size()+1,p.name,710250,4,511,543,32,1,1,0,98.849,false});
+            md::ui::DrawRoundResults(state,true);
+        } else if (connectMode) {
             // connect: offline, typing a room name, mouse on Join. connect2: connected, hosting on a tunnel.
             md::mp::State st;
             st.conn = hosting ? md::mp::Conn::Online : md::mp::Conn::Offline;
             md::ui::ConnectView v;
             static std::string name = "littl", server;
             server = hosting ? "wss://multidiva.cachee.win" : "wss://wiggly-miku.trycloudflare.com";
+            if (mode == "lan") {
+                v.local = v.french = true;
+                server = "192.168.1.12";
+            }
             v.name = &name;
             v.server = &server;
             v.steamId = 1;
             v.serverShown = "multidiva.cachee.win";
-            if (!hosting) { // after a drop
+            if (!hosting && !v.local) { // after a drop
                 st.connError = "Connection to the server was lost.";
                 v.rejoinRoom = "kat's room";
             }
@@ -269,7 +324,7 @@ int main(int argc, char** argv)
         }
         ImGui::Render();
 
-        if (frame != 59 && frame != 69)
+        if (mode != "fade" && frame != 59 && frame != 69)
             continue;
         float clear[4] = { 0, 0, 0, 1 };
         ctx->ClearRenderTargetView(rtv, clear);
@@ -280,7 +335,79 @@ int main(int argc, char** argv)
         ctx->CopyResource(staging, rt);
         D3D11_MAPPED_SUBRESOURCE map;
         ctx->Map(staging, 0, D3D11_MAP_READ, 0, &map);
-        std::string out = outDir + (connectMode ? "\\" + mode + (frame == 59 ? ".png" : "_b.png")
+        if (mode == "fade") {
+            static uint64_t previous;
+            uint64_t contrast = 0;
+            for (int y = 0; y < bgH; ++y) {
+                auto* pixels = static_cast<unsigned char*>(map.pData) + y*map.RowPitch;
+                for (int x = 0; x < bgW; ++x)
+                    contrast += frame < 7 ? 255 - pixels[4*x] : pixels[4*x];
+            }
+            ctx->Unmap(staging, 0);
+            if ((frame % 7 && contrast >= previous) || (frame % 7 == 6 && contrast != 0)) {
+                fprintf(stderr, "non-fading multiplayer artwork at frame %d\n", frame);
+                return 8;
+            }
+            previous = contrast;
+            if (frame == 13) break;
+            continue;
+        }
+        if (mode == "menu") {
+            // Moving the mouse alone must not independently resize the icon or text.
+            static std::vector<unsigned char> baseline;
+            for (int y = 0; y < bgH; ++y) {
+                auto* pixels = static_cast<unsigned char*>(map.pData) + y*map.RowPitch;
+                if (frame == 59) baseline.insert(baseline.end(), pixels, pixels + 4*bgW);
+                else if (memcmp(pixels, baseline.data() + y*4*bgW, 4*bgW)) {
+                    fprintf(stderr, "independent hover animation on row %d\n", y);
+                    return 5;
+                }
+            }
+        }
+        if (mode == "footer") {
+            unsigned char expected = frame < 60 ? 0 : 255;
+            // The frozen Multiplayer caption sits behind the native Yes plate.
+            if (bgW >= 1920*k) {
+                int ink = 0;
+                for (int y = int(556*k); y < int(570*k); ++y) {
+                    auto* pixels = static_cast<unsigned char*>(map.pData) + y*map.RowPitch;
+                    for (int x = int(ox+350*k); x < int(ox+710*k); ++x) {
+                        if (pixels[4*x] == expected) continue;
+                        if (x >= int(ox+522*k)) {
+                            fprintf(stderr, "artwork overlaps exit dialog\n");
+                            return 6;
+                        }
+                        ++ink;
+                    }
+                }
+                if (!ink) {
+                    fprintf(stderr, "missing caption behind exit dialog\n");
+                    return 7;
+                }
+            }
+            int titleInk = 0;
+            for (int y = int(922*k); y < bgH; ++y) {
+                auto* pixels = static_cast<unsigned char*>(map.pData) + y*map.RowPitch;
+                for (int x = 0; x < bgW; ++x) {
+                    if (x >= int(ox+1339*k) && x < int(ox+1920*k) && y >= int(924*k) && y < int(1010*k)) {
+                        if (pixels[4*x+1] > 245 && pixels[4*x+2] > 245) ++titleInk;
+                        continue;
+                    }
+                    for (int channel = 0; channel < 3; ++channel) {
+                        if (pixels[4*x+channel] != expected) {
+                            fprintf(stderr, "mode selector painted the native footer at %d,%d\n", x, y);
+                            return 4;
+                        }
+                    }
+                }
+            }
+            if (frame == 59 && md::ui::sprites::Find(md::ui::sprites::set::MainMenu, "FOOTER_RIGHT")
+                && titleInk < 1000*k*k) {
+                fprintf(stderr, "missing multiplayer footer title\n");
+                return 8;
+            }
+        }
+        std::string out = outDir + (connectMode || mode == "footer" || mode == "menu" || mode == "modes" || mode == "results" || mode == "address" ? "\\" + mode + (frame == 59 ? ".png" : "_b.png")
                                    : testMode ? (frame == 59 ? "\\test.png" : "\\test_2.png")
                                    : roomMode ? (frame == 59 ? "\\room.png" : "\\room_2.png")
                                               : (frame == 59 ? "\\leaderboard.png" : "\\leaderboard_swap.png"));

@@ -12,6 +12,7 @@
 #include "../core/log.h"
 #include "../core/version.h"
 #include "../game/launch.h"
+#include "../game/main_menu.h"
 #include "../game/memory.h"
 #include "../game/pause_guard.h"
 #include "../game/session.h"
@@ -33,6 +34,7 @@
 #include <imgui_internal.h>
 #include <array>
 #include <map>
+#include <utility>
 
 namespace md::ui {
 
@@ -509,29 +511,44 @@ static void DrawChat(const mp::State& s)
 
 // ---- the full-screen screens (F8): connect / room list, then the room (ui/room_scene) ----
 
-static bool s_classic = true; // the ImGui window; Ctrl+F8 switches to the full-screen screens (work in progress)
+static bool s_classic = false;
+static bool s_modes = false, s_local = false, s_songSelectRequested = false;
+static int s_choice = 0;
+static std::string s_lanAddress, s_notice;
+static bool s_rejoinLocal = false;
+int ModeChoice() { return s_choice; }
+bool ChoosingMode() { return s_modes && !s_classic; }
+bool TakeSongSelectRequest() { return std::exchange(s_songSelectRequested, false); }
 static bool s_fullScreen = false; // the last DrawLobby drew a full-screen screen
 static int s_screenFrame = -1;    // ImGui frame it was last drawn in
 static bool s_addressSetup = false;
 
-void SetClassicLobby(bool classic) { s_classic = classic; }
+void OpenMultiplayer()
+{
+    s_classic = s_addressSetup = false;
+    s_modes = mp::Get().conn == mp::Conn::Offline && !mp::Get().reconnecting && !host::IsActive();
+    s_notice.clear();
+}
+void SetClassicLobby(bool classic) { s_classic = classic; s_modes = false; }
 bool ClassicLobby() { return s_classic; }
 bool LobbyIsFullScreen() { return s_fullScreen; }
 
 // The round's state in one line for the room screen (what the old window's DrawRoundStatus says).
 static std::string RoomStatus(const mp::State& s, RoomView::Tone& tone)
 {
+    const bool fr = steam::French();
     tone = RoomView::Tone::Normal;
     if (s.startPending) {
         tone = RoomView::Tone::Good;
-        return "Round starting! Go to song select.";
+        return fr ? "Début de partie ! Passez au choix de la chanson." : "Round starting! Go to song select.";
     }
-    std::string song = s.pick ? PickName(*s.pick) : "a song";
+    std::string song = s.pick ? PickName(*s.pick) : (fr ? "une chanson" : "a song");
     if (s.roomState == "playing") {
         const mp::Player* me = mp::Me();
         if (me && me->playing)
-            return "Round in progress: " + song;
+            return (fr ? "Partie en cours  " : "Round in progress  ") + song;
         tone = me && me->missing ? RoomView::Tone::Bad : RoomView::Tone::Normal;
+        if (fr) return me && me->missing ? "Ce titre vous manque  " + song : "Vous rejoindrez la prochaine partie.";
         return me && me->missing ? "The others are playing " + song + ", which you don't have." :
                                    "The others are playing " + song + ": you'll join the next round.";
     }
@@ -548,6 +565,7 @@ static std::string RoomStatus(const mp::State& s, RoomView::Tone& tone)
     }
     if (missingCount) {
         tone = RoomView::Tone::Bad;
+        if (fr) return "Titre manquant pour " + missing;
         return missing + (missingCount == 1 ? " doesn't have " : " don't have ") + (title.empty() ? "this song" : title)
             + " and would sit it out.";
     }
@@ -558,13 +576,14 @@ static std::string RoomStatus(const mp::State& s, RoomView::Tone& tone)
     if (mp::IsHost()) {
         if (notReady) {
             char line[96];
-            snprintf(line, sizeof(line), "Waiting for %d player%s to get ready.", notReady, notReady == 1 ? "" : "s");
+            snprintf(line, sizeof(line), fr ? "En attente de %d joueur%s." : "Waiting for %d player%s to get ready.", notReady, notReady == 1 ? "" : "s");
             return line;
         }
         tone = RoomView::Tone::Good;
-        return "Everyone is ready: pick a song and play it to start the round.";
+        return fr ? "Tout le monde est prêt ! Lancez une chanson." : "Everyone is ready. Pick a song to start.";
     }
     const mp::Player* me = mp::Me();
+    if (fr) return me && me->ready ? "Prêt ! Restez sur la sélection musicale." : "Sélectionnez Prêt pour participer.";
     return me && me->ready ? "Ready! Stay on song select: the song starts by itself." : "Click Ready when you're on song select.";
 }
 
@@ -578,56 +597,88 @@ static std::string ShortServer(std::string url)
     return url;
 }
 
-// The one-time permanent tunnel setup, as a small ImGui window over the screen (rarely used).
-static void DrawAddressSetup()
-{
-    if (!s_addressSetup)
-        return;
-    Config& cfg = GetConfig();
-    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    if (!ImGui::Begin("Permanent address", &s_addressSetup, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse)) {
-        ImGui::End();
-        return;
-    }
-    ImGui::TextColored(Dim, "Optional: host on your own fixed address through a Cloudflare tunnel.\n"
-                            "Without these, every hosting session gets a new random address.");
-    ImGui::SetNextItemWidth(420);
-    char url[256];
-    strncpy_s(url, cfg.tunnelUrl.c_str(), _TRUNCATE);
-    if (ImGui::InputTextWithHint("Address", "wss://multidiva.example.com", url, sizeof(url)))
-        cfg.tunnelUrl = url;
-    if (ImGui::IsItemDeactivatedAfterEdit())
-        SaveConfig();
-    ImGui::SetNextItemWidth(420);
-    char token[512];
-    strncpy_s(token, cfg.tunnelToken.c_str(), _TRUNCATE);
-    if (ImGui::InputTextWithHint("Tunnel token", "paste from the Cloudflare dashboard", token, sizeof(token),
-            ImGuiInputTextFlags_Password))
-        cfg.tunnelToken = token;
-    if (ImGui::IsItemDeactivatedAfterEdit())
-        SaveConfig();
-    ImGui::TextColored(Dim, "The token stays on this PC (multidiva.ini). Don't share it.");
-    if (ImGui::Button("Done", ImVec2(120, 0))) {
-        SaveConfig();
-        s_addressSetup = false;
-    }
-    ImGui::End();
-}
+static std::string s_tunnelUrl, s_tunnelToken;
 
 static void DrawScreens(bool* open)
 {
     const mp::State& s = mp::Get();
     Config& cfg = GetConfig();
-    // Esc hides the screen (and never reaches the game).
     WantEscape();
-    if (EscapePressed() && !s_addressSetup) {
-        *open = false;
+    auto pressed = [](ImGuiNavInput key) { return ImGui::IsNavInputTest(key, ImGuiInputReadMode_Pressed); };
+    bool back = EscapePressed() || menu::Tapped(9) || pressed(ImGuiNavInput_Cancel) || (ImGui::IsMouseClicked(1) && !s.inRoom);
+    bool fr = steam::French();
+    if (s_modes) {
+        int before = s_choice;
+        bool move = menu::Tapped(3) || menu::Tapped(4) || ImGui::IsKeyPressed(VK_UP)
+            || ImGui::IsKeyPressed(VK_DOWN) || ImGui::GetIO().MouseWheel != 0
+            || pressed(ImGuiNavInput_DpadUp) || pressed(ImGuiNavInput_DpadDown);
+        bool confirm = menu::Tapped(10) || pressed(ImGuiNavInput_Activate) || ImGui::IsKeyPressed(VK_RETURN, false);
+        // The footer is visible even on the first transparent button frame.
+        if (menu::ModePageVisible()) DrawModeTitle(fr);
+        ModeLayout layout;
+        auto first = menu::ModeRow(0), second = menu::ModeRow(1);
+        // The entry can start with fully transparent AET layers. Do not
+        // flash the standalone F8 screen before the first visible frame.
+        if ((!first.visible || !second.visible) && menu::EnteringModes()) {
+            if (back) {
+                launch::PlayGameSound("se_ft_sys_cansel_01");
+                *open = false;
+            }
+            return;
+        }
+        if (first.visible && second.visible) {
+            layout.native = true;
+            layout.x[0] = first.x;
+            layout.y[0] = first.y;
+            layout.x[1] = second.x;
+            layout.y[1] = second.y;
+            layout.opacity[0] = first.opacity;
+            layout.opacity[1] = second.opacity;
+            layout.highlight[0] = first.highlight;
+            layout.highlight[1] = second.highlight;
+            layout.focused = first.selected ? 0 : 1;
+        }
+        auto action = DrawModeChoice(fr, s_choice, move, confirm, back, layout);
+        if (action == ModeAction::Back) {
+            launch::PlayGameSound("se_ft_sys_cansel_01");
+            *open = false;
+        } else if (action != ModeAction::None) {
+            launch::PlayGameSound("se_ft_sys_enter_01");
+            s_local = action == ModeAction::Local;
+            s_notice.clear();
+            s_modes = false;
+        } else if (before != s_choice) {
+            launch::PlayGameSound("se_ft_sys_select_01");
+        }
+        return;
+    }
+    if (back && !ImGui::GetIO().WantTextInput && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) {
+        launch::PlayGameSound("se_ft_sys_cansel_01");
+        if (s_addressSetup)
+            s_addressSetup = false;
+        else if (s.conn == mp::Conn::Offline && !s.reconnecting && !host::IsActive())
+            s_modes = true;
+        else
+            *open = false;
         return;
     }
 
+    if (s_addressSetup) {
+        if (DrawAddressSetup(fr,s_tunnelUrl,s_tunnelToken)) {
+            cfg.tunnelUrl = s_tunnelUrl;
+            cfg.tunnelToken = s_tunnelToken;
+            SaveConfig();
+            s_addressSetup = false;
+        }
+        return;
+    }
     if (s.inRoom) {
         RoomView view;
-        view.status = RoomStatus(s, view.statusTone);
+        view.french = fr;
+        view.mainMenu = menu::Active();
+        view.status = view.mainMenu
+            ? (fr ? "Validez Jeu de rythme pour accéder aux chansons." : "Select Rhythm Game to go to song select.")
+            : RoomStatus(s, view.statusTone);
         view.botRunning = host::BotRunning();
         view.ownOutfits = cfg.ownOutfits;
         view.showLeaderboard = cfg.showLeaderboard;
@@ -654,7 +705,8 @@ static void DrawScreens(bool* open)
             view.songLevel = songs::Level(s.pick->pv, s.pick->difficulty, s.pick->edition);
             view.songBpm = songs::Bpm(s.pick->pv);
         } else {
-            view.songHint = mp::IsHost() ? "Open song select to pick a song" : "The host is picking a song...";
+            view.songHint = mp::IsHost() ? (fr ? "Choisissez une chanson" : "Open song select to pick a song")
+                : (fr ? "Choix de la chanson en cours..." : "The host is picking a song...");
         }
         static DWORD s_inviteCopiedAt = 0;
         host::Status hs = host::GetStatus();
@@ -662,13 +714,19 @@ static void DrawScreens(bool* open)
             view.inviteUrl = hs.publicUrl;
         view.inviteCopied = GetTickCount() - s_inviteCopiedAt < 1500;
         RoomAction a = DrawRoomScene(s, view);
+        if (a.kind != RoomAction::None && a.kind != RoomAction::Chat)
+            launch::PlayGameSound("se_ft_sys_enter_01");
         switch (a.kind) {
         case RoomAction::ToggleReady:
             if (const mp::Player* me = mp::Me())
                 mp::SetReady(!me->ready);
             break;
         case RoomAction::PickSong:
-            *open = false; // song select is behind the screen: playing a song starts the round
+            if (view.mainMenu) {
+                menu::ReturnToRhythm();
+                s_songSelectRequested = !mp::IsHost();
+            }
+            *open = false;
             break;
         case RoomAction::Leave:
             mp::LeaveRoom();
@@ -717,11 +775,12 @@ static void DrawScreens(bool* open)
         return;
     }
 
-    static std::string s_notice;
     static DWORD s_copiedAt = 0;
     ConnectView v;
     v.name = &cfg.name;
-    v.server = &cfg.server;
+    v.local = s_local;
+    v.french = fr;
+    v.server = s_local ? &s_lanAddress : &cfg.server;
     v.steamId = steam::MySteamId();
     host::Status hs = host::GetStatus();
     // Hosting, we're connected to our own server locally: show the address friends use instead.
@@ -737,30 +796,39 @@ static void DrawScreens(bool* open)
         v.hostMessage += pct;
     }
     v.hostUrl = hs.publicUrl;
-    v.permanent = !cfg.tunnelToken.empty() && !cfg.tunnelUrl.empty();
+    v.permanent = !s_local && !cfg.tunnelToken.empty() && !cfg.tunnelUrl.empty();
     v.copied = GetTickCount() - s_copiedAt < 1500;
     v.notice = s_notice;
-    v.rejoinRoom = s.rejoinRoom;
+    if (s_local == s_rejoinLocal) v.rejoinRoom = s.rejoinRoom;
 
-    switch (DrawConnectScene(s, v)) {
+    auto action = DrawConnectScene(s, v);
+    if (action != ConnectAction::None && action != ConnectAction::Save)
+        launch::PlayGameSound("se_ft_sys_enter_01");
+    switch (action) {
     case ConnectAction::Save:
         SaveConfig();
         break;
     case ConnectAction::Connect:
-        if (cfg.name.empty() || cfg.server.empty()) {
-            s_notice = cfg.name.empty() ? "Type a name first." : "Type the server address the host gave you.";
+        if (cfg.name.empty() || v.server->empty()) {
+            s_notice = cfg.name.empty() ? (fr ? "Entrez votre nom." : "Type a name first.")
+                : (fr ? "Entrez l'adresse du serveur." : "Type the server address the host gave you.");
             break;
         }
         s_notice.clear();
         SaveConfig();
-        mp::Connect(""); // stay in the lobby: the server's rooms are listed
+        if (s_local && !mp::ConnectLocal(*v.server)) {
+            s_notice = fr ? "Entrez une adresse IPv4 privée." : "Enter a private IPv4 address or LAN invite.";
+            break;
+        }
+        if (!s_local) mp::Connect("");
+        s_rejoinLocal = s_local;
         break;
     case ConnectAction::JoinRoom:
         mp::JoinRoom(v.joinRoom);
         break;
     case ConnectAction::CreateRoom: {
         // "<name>'s room", numbered if that's taken.
-        std::string base = cfg.name + "'s room", name = base;
+        std::string base = fr ? "Salon de " + cfg.name : cfg.name + "'s room", name = base;
         auto taken = [&](const std::string& n) {
             for (const mp::RoomInfo& r : s.rooms)
                 if (_stricmp(r.name.c_str(), n.c_str()) == 0)
@@ -777,14 +845,16 @@ static void DrawScreens(bool* open)
         break;
     case ConnectAction::Host:
         if (cfg.name.empty()) {
-            s_notice = "Type a name first.";
+            s_notice = fr ? "Entrez votre nom." : "Type a name first.";
             break;
         }
         s_notice.clear();
         SaveConfig();
-        mp::HostAndConnect(""); // the rooms + the address to share; Create room when ready
+        s_rejoinLocal = s_local;
+        mp::HostAndConnect("", s_local);
         break;
     case ConnectAction::StopHosting:
+        mp::Disconnect();
         host::Stop();
         break;
     case ConnectAction::CopyAddress:
@@ -796,12 +866,13 @@ static void DrawScreens(bool* open)
         mp::Rejoin();
         break;
     case ConnectAction::AddressSetup:
+        s_tunnelUrl = cfg.tunnelUrl;
+        s_tunnelToken = cfg.tunnelToken;
         s_addressSetup = true;
         break;
     case ConnectAction::None:
         break;
     }
-    DrawAddressSetup();
 }
 
 void DrawLobby(bool* open)
@@ -1181,8 +1252,14 @@ void DrawRoundOverlays()
         ResetLeaderboard();
     else if (GetConfig().showLeaderboard && (g_session.inSong || s.finishedSelf || sync::IsHolding()) && !s.showResults && !s.scores.empty())
         DrawLeaderboard(s); // also after we failed or quit: the others are still playing
-    if (s.showResults && !g_session.inSong)
-        DrawResults(s);
+    if (s.showResults && !g_session.inSong) {
+        if (s_classic) DrawResults(s);
+        else {
+            WantEscape();
+            if (DrawRoundResults(s, steam::French()) || EscapePressed() || ImGui::IsKeyPressed(VK_RETURN, false) || menu::Tapped(9))
+                mp::DismissResults();
+        }
+    }
     DrawConnectionLost(s);
     DrawToast(s);
 }

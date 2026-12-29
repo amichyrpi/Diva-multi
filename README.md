@@ -33,16 +33,22 @@ Join a room with friends, the host picks a song, and it starts for everyone at t
 
 ## Play
 
-| Key | |
-|---|---|
-| F8 | MultiDiva2 window: connect, host, room, chat |
-| Ctrl+F8 | extra options (countdown sound, work-in-progress screens) |
-| F9 | hide everything MultiDiva2 shows |
+Open **Multiplayer** directly below **Rhythm Game** in the main menu. In French, choose **Multijoueur** under **Jeu de rythme**. On a game build with a different menu layout, use F8.
 
-- **Joining:** paste the address your friend sends you (`wss://...`) into *Server* and click *Connect*.
-- **Hosting:** click *Host a server* and send your friends the invite address (*Copy invite*).
-- Everyone clicks *Ready* and waits on the song select screen. The host starts any song and it starts for everyone.
-  Pick songs everyone owns (same DLC, same song mods).
+- **Local** connects separate PCs on the same private IPv4 network. The host shares the address shown in the lobby. Guests can enter that address or just the host's private IP. This uses TCP port 3939 without a tunnel. Only host on a network you trust.
+- **Online** uses the configured server or the existing Cloudflare hosting flow. Paste the host's invite into *Server* and select *Join*.
+
+Create or join a room. From the room, choose **Rhythm Game** and confirm the highlighted game entry to reach song select. Guests select **Ready** there. The host picks a song everyone owns, with matching DLC and song mods.
+
+| Control | Action |
+|---|---|
+| Arrows, controller or mouse | Choose an option |
+| Enter | Confirm |
+| Esc | Back or hide the current room |
+| T | Type a chat message in the room |
+| F8 | Show or hide multiplayer |
+| Ctrl+F8 | Extra options, including the classic window |
+| F9 | Hide or restore all MultiDiva UI |
 
 More on hosting, including a permanent address of your own: [docs/hosting.md](docs/hosting.md).
 
@@ -53,11 +59,8 @@ Settings are kept in `%LOCALAPPDATA%\MultiDiva2`, so updates don't reset them.
 Things I'd like to add (no promises on when):
 
 - Song preview in the room: hear the song the host is looking at, like osu! (stuck for now: the game's own song files are encrypted, only mod songs' are plain)
-- Full-screen multiplayer screens drawn with the game's own art (already in the works, press Ctrl+F8 to try them, the option is called "Full-screen F8 screens (work in progress)")
-- Results screen and round banners in the game's style
+- Round banners in the game's style
 - Restyled leaderboard cards
-- A Multiplayer entry in the main menu (edit: if that's even possible lol)
-- Room list scrolling for busy servers
 - Team mode (2v2, summed scores, 2 players on the right, 2 on the left, maybe a tug-of-war with a crown just like osu!)
 - Song select search bar and F2 for a random song (other features for osu! players like me)
 

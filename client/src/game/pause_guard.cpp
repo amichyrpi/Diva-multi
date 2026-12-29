@@ -1,5 +1,7 @@
 #include "pause_guard.h"
 #include "memory.h"
+#include "main_menu.h"
+#include "launch.h"
 #include "../core/log.h"
 
 #include <atomic>
@@ -108,9 +110,18 @@ static void __fastcall RequestPauseHook(void* iface, bool flag)
 
 void SetStartGate(bool (*gate)()) { s_startGate = gate; }
 
+// The frontmost multiplayer screen still needs mapped pad input when the
+// game underneath it is blocked.
+bool RawTap(void* input, int button)
+{
+    return s_buttonOriginal && s_buttonOriginal(input, button);
+}
+
 static bool __fastcall ButtonHook(void* input, int button)
 {
     bool pressed = s_buttonOriginal(input, button);
+    if (pressed && menu::Modal() && launch::InSongSelect() && (button == 9 || button == 10 || button == 145))
+        return false;
     // Song select's confirm: the room's rules may say no (only that one caller, never the other menus' confirm).
     if (pressed && button == 10 && (uintptr_t)_ReturnAddress() == addr::SongSelectConfirmRet) {
         if (bool (*gate)() = s_startGate.load(); gate && !gate())

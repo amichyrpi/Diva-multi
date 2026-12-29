@@ -12,11 +12,38 @@
 #include <cmath>
 #include <vector>
 #include <imgui.h>
+#include <imgui_internal.h>
+#include <cstring>
 #include <initializer_list>
 #include <map>
 #include <string>
 
 namespace md::ui {
+
+// The game's large menu labels are authored as individual sprites. Its
+// 36px chat/title sheet loses definition when enlarged to their size. Bake
+// only the Latin menu text at the swap chain's resolution on each atlas build.
+void LoadMenuFonts(Fonts& fonts, float screenHeight)
+{
+    char windows[MAX_PATH]{};
+    GetWindowsDirectoryA(windows, MAX_PATH);
+    const std::string dir = std::string(windows) + "\\Fonts\\";
+    auto load = [&](const char* name, float height) -> ImFont* {
+        std::string path = dir + name;
+        if (GetFileAttributesA(path.c_str()) == INVALID_FILE_ATTRIBUTES)
+            path = dir + "segoeuib.ttf";
+        if (GetFileAttributesA(path.c_str()) == INVALID_FILE_ATTRIBUTES)
+            return nullptr;
+        ImFontConfig cfg;
+        cfg.OversampleH = 2;
+        cfg.OversampleV = 1;
+        cfg.PixelSnapH = true;
+        float px = std::clamp(std::round(height * screenHeight / 1080), 12.f, 240.f);
+        return ImGui::GetIO().Fonts->AddFontFromFileTTF(path.c_str(), px, &cfg);
+    };
+    fonts.menuLabel = load("seguibl.ttf", 80);
+    fonts.menuFooter = load("seguibl.ttf", 94);
+}
 
 float SceneTitlePx(float h) { return std::round(h * 0.052f); }
 float SceneButtonPx(float h) { return std::round(h * 0.036f); }
@@ -32,8 +59,6 @@ const ImU32 White = IM_COL32(255, 255, 255, 255);
 const ImU32 Ink = IM_COL32(40, 40, 44, 255);       // song select's title color
 const ImU32 InkSoft = IM_COL32(110, 112, 118, 255);
 const ImU32 Shadow = IM_COL32(20, 20, 30, 170);
-const ImU32 PinkPlate = IM_COL32(240, 80, 176, 255); // FOOTER_RIGHT's plate (sampled)
-const ImU32 PinkShadow = IM_COL32(120, 30, 90, 255);
 const ImU32 TealDark = IM_COL32(10, 110, 118, 255);
 
 ImU32 Alpha(ImU32 c, float a)
@@ -144,8 +169,18 @@ Hit HitTest(const Ctx& c, int key, float x, float y, float w, float h)
     ImGui::SetCursorScreenPos(c.P(x, y));
     ImGui::PushID(key);
     Hit r;
-    r.clicked = ImGui::InvisibleButton("##hit", ImVec2(std::max(1.0f, w * c.s), std::max(1.0f, h * c.s)));
-    r.hovered = ImGui::IsItemHovered();
+    ImVec2 size(std::max(1.f,w*c.s), std::max(1.f,h*c.s));
+    if (key >= 1000) {
+        r.clicked = ImGui::InvisibleButton("##hit", size); // player rows
+    } else {
+        ImGui::PushStyleColor(ImGuiCol_Button, 0);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, 0);
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, 0);
+        ImGui::PushStyleColor(ImGuiCol_NavHighlight, 0);
+        r.clicked = ImGui::Button("##hit", size);
+        ImGui::PopStyleColor(4);
+    }
+    r.hovered = ImGui::IsItemHovered() || ImGui::IsItemFocused();
     r.rightClicked = ImGui::IsItemClicked(ImGuiMouseButton_Right);
     ImGui::PopID();
     return r;
@@ -168,31 +203,6 @@ ImU32 BarColor(const mp::State& s, const mp::Player& p)
     return p.ready ? IM_COL32(25, 180, 6, 255) : 0;
 }
 
-void Bar(const Ctx& c, ImU32 color, bool sel, float x, float y, float scale, float alpha)
-{
-    const sprites::Sprite* sp = sprites::Find(set::SongSelect, sel ? "LIST_BASE_BLANK_SEL" : "LIST_BASE_BLANK");
-    if (!sp)
-        return;
-    ImVec2 a = c.P(x, y), b = c.P(x + sp->size.x * scale, y + sp->size.y * scale);
-    if (!color)
-        sprites::Draw(c.dl, *sp, a, b, Alpha(White, alpha));
-    else // the grey bar: band 94, top 177 (sampled)
-        sprites::DrawRecolored(c.dl, *sp, a, b, color, White, 94 / 255.0f, 177 / 255.0f, Alpha(White, alpha));
-}
-
-const char* StatusText(const mp::State& s, const mp::Player& p)
-{
-    if (p.away)
-        return "Reconnecting...";
-    if (p.missing)
-        return "No song";
-    if (p.playing)
-        return s.roomState == "playing" ? "Playing" : "Song in progress";
-    if (p.id == s.hostId)
-        return "Host";
-    return p.ready ? "Ready" : "Not ready";
-}
-
 // Inner layout of a bar (normal and selected sprites), in that sprite's pixels.
 struct BarLayout {
     float w, h;
@@ -203,6 +213,43 @@ struct BarLayout {
 };
 const BarLayout Normal = { 778, 114, 24, 14, 70, 140, 12, 38, 150, 62, 30, 722, 60 };
 const BarLayout Selected = { 939, 126, 30, 15, 82, 176, 12, 44, 186, 70, 34, 880, 50 };
+
+void Bar(const Ctx& c, ImU32 color, bool sel, float x, float y, float scale, float alpha)
+{
+    const sprites::Sprite* sp = sprites::Find(set::SongSelect, sel ? "LIST_BASE_BLANK_SEL" : "LIST_BASE_BLANK");
+    if (!sp) {
+        const auto& layout = sel ? Selected : Normal;
+        c.dl->AddRectFilled(c.P(x,y), c.P(x + layout.w*scale, y + layout.h*scale), Alpha(White, alpha), 10*c.s);
+        c.dl->AddRectFilled(c.P(x,y+54*scale), c.P(x + layout.w*scale, y + layout.h*scale),
+            Alpha(color ? color : InkSoft, alpha), 10*c.s);
+        return;
+    }
+    ImVec2 a = c.P(x, y), b = c.P(x + sp->size.x * scale, y + sp->size.y * scale);
+    if (!color)
+        sprites::Draw(c.dl, *sp, a, b, Alpha(White, alpha));
+    else // the grey bar: band 94, top 177 (sampled)
+        sprites::DrawRecolored(c.dl, *sp, a, b, color, White, 94 / 255.0f, 177 / 255.0f, Alpha(White, alpha));
+}
+
+const char* StatusText(const mp::State& s, const mp::Player& p, bool french)
+{
+    if (french) {
+        if (p.away) return "Reconnexion...";
+        if (p.missing) return "Titre manquant";
+        if (p.playing) return "En jeu";
+        if (p.id == s.hostId) return "Hôte";
+        return p.ready ? "Prêt" : "Pas prêt";
+    }
+    if (p.away)
+        return "Reconnecting...";
+    if (p.missing)
+        return "No song";
+    if (p.playing)
+        return s.roomState == "playing" ? "Playing" : "Song in progress";
+    if (p.id == s.hostId)
+        return "Host";
+    return p.ready ? "Ready" : "Not ready";
+}
 
 float Lerp(float a, float b, float t) { return a + (b - a) * t; }
 
@@ -229,7 +276,7 @@ void Picture(const Ctx& c, const mp::Player& p, float x, float y, float size, fl
     Text(c, x + (size - TextW(st, initial.c_str())) / 2, y + size * 0.18f, initial.c_str(), st, alpha);
 }
 
-Hit PlayerRow(const Ctx& c, const mp::State& s, const mp::Player& p, float x, float y, bool canHover)
+Hit PlayerRow(const Ctx& c, const mp::State& s, const mp::Player& p, float x, float y, bool canHover, bool french)
 {
     Hit hit = HitTest(c, 1000 + p.id, x, y, Normal.w, Normal.h);
     bool hot = canHover && hit.hovered;
@@ -275,9 +322,9 @@ Hit PlayerRow(const Ctx& c, const mp::State& s, const mp::Player& p, float x, fl
     line.color = White;
     line.outline = IM_COL32(0, 0, 0, 110);
     line.outlineW = 2;
-    std::string status = StatusText(s, p);
+    std::string status = StatusText(s, p, french);
     if (p.wins > 0) // the session scoreboard: rounds won in this room
-        status += p.wins == 1 ? "  -  1 win" : "  -  " + std::to_string(p.wins) + " wins";
+        status += french ? "  -  " + std::to_string(p.wins) + (p.wins == 1 ? " victoire" : " victoires") : p.wins == 1 ? "  -  1 win" : "  -  " + std::to_string(p.wins) + " wins";
     Text(c, lx(Normal.lineX, Selected.lineX), ly(Normal.lineY, Selected.lineY), status.c_str(), line);
     if (!canHover)
         hit = Hit{};
@@ -294,12 +341,13 @@ void SongCard(const Ctx& c, const mp::State& s, const RoomView& view, float x, f
     // The song's own jacket once the game has loaded it for us, else the game's NOW PRINTING placeholder.
     if (const sprites::Sprite* jacket = view.songPv >= 0 ? sprites::Jacket(view.songPv) : nullptr)
         sprites::Draw(c.dl, *jacket, c.P(x, y), c.P(x + jk, y + jk));
-    else if (!Spr(c, set::SongSelect, "SONG_JK_DUMMY", x, y, k))
+    else if (!Spr(c, set::SongSelect, "SONG_JK_DUMMY", x, y, k) && !Spr(c, set::Common, "SONG_JK_DUMMY", x, y, k))
         c.dl->AddRectFilled(c.P(x, y), c.P(x + jk, y + jk), IM_COL32(120, 120, 120, 255));
 
     // Title on the game's white menu plate, the difficulty chip on its right end.
     float py = y + jk + 36;
-    Spr(c, set::Common, "MENU_BASE", x - 140, py, 0.82f);
+    if (!Spr(c, set::Common, "MENU_BASE", x - 140, py, 0.82f))
+        c.dl->AddRectFilled(c.P(x-140,py),c.P(x+570,py+80),White,8*c.s);
     bool song = !view.songTitle.empty();
     Style st;
     st.px = song ? 40.0f : 32.0f;
@@ -402,7 +450,10 @@ void SongCard(const Ctx& c, const mp::State& s, const RoomView& view, float x, f
             : view.statusTone == RoomView::Tone::Good ? IM_COL32(170, 255, 235, 255) : White;
         h.outline = IM_COL32(0, 0, 0, 150);
         h.outlineW = 2;
+        while (h.px > 20 && TextW(h,view.status.c_str()) > 660) --h.px;
+        c.dl->PushClipRect(c.P(x-100,py+100),c.P(x+578,py+144),true);
         Text(c, x - 90, py + 104, view.status.c_str(), h);
+        c.dl->PopClipRect();
     }
 }
 
@@ -414,8 +465,14 @@ bool StartButton(const Ctx& c, float x, float y, const char* label, const char* 
     float t = Ease(key, hot);
     // Hovered: 4% bigger around its centre, with the game's cursor frame pulsing around it.
     float g = 1 + 0.04f * t, gx = x - 265 * (g - 1), gy = y - 42 * (g - 1);
-    Spr(c, set::SongSelect, lit ? "STARTSETTING_START_BTN_SEL" : "STARTSETTING_START_BTN", gx - (lit ? 14 : 0) * g,
-        gy - (lit ? 2 : 0) * g, g);
+    if (!Spr(c, set::SongSelect, lit ? "STARTSETTING_START_BTN_SEL" : "STARTSETTING_START_BTN", gx - (lit ? 14 : 0) * g,
+        gy - (lit ? 2 : 0) * g, g)) {
+        auto* plate = sprites::Find(set::MainMenu, lit ? "BASE_SEL" : "BASE");
+        if (plate)
+            sprites::Draw(c.dl, *plate, c.P(gx, gy), c.P(gx + 530*g, gy + 94*g));
+        else
+            c.dl->AddRectFilled(c.P(gx,gy), c.P(gx+530*g,gy+90*g), lit ? IM_COL32(0,179,187,255) : White, 10*c.s);
+    }
     if (t > 0) {
         float pulse = 0.75f + 0.25f * std::sin((float)ImGui::GetTime() * 5);
         for (int i = 0; i < 2; i++) // twice: one pass is too faint on the cyan button
@@ -429,6 +486,7 @@ bool StartButton(const Ctx& c, float x, float y, const char* label, const char* 
     st.outline = lit ? TealDark : 0;
     st.outlineW = 4;
     st.weight = 2;
+    while (st.px > 28 && TextW(st, label) > 445) --st.px;
     Text(c, x + (530 - TextW(st, label)) / 2, y + 16, label, st);
     return hit.clicked;
 }
@@ -442,14 +500,14 @@ Ctx BeginScreen(const char* id)
     ImGui::SetNextWindowSize(vp->Size);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0);
-    // Below every other ImGui window (results, debug panel, popups); takes the mouse wheel itself.
+    // Below debug windows and popups. Handle the mouse wheel in the scene.
     ImGui::Begin(id, nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoMove
             | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollWithMouse);
     ImGui::PopStyleVar(2);
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    float S = vp->Size.y / 1080.0f;
+    float S = std::min(vp->Size.y / 1080.0f, vp->Size.x / 1920.0f);
     // Keep the 16:9 layout centred on wider screens.
-    Ctx c{ dl, ImVec2(vp->Pos.x + (vp->Size.x - 1920 * S) / 2, vp->Pos.y), S };
+    Ctx c{ dl, ImVec2(vp->Pos.x + (vp->Size.x - 1920 * S) / 2, vp->Pos.y + (vp->Size.y - 1080 * S) / 2), S };
     ImVec2 o = vp->Pos, e(o.x + vp->Size.x, o.y + vp->Size.y);
     // Background: the game's Miku loading art, mirrored so she stands on the right; a soft wash on the left keeps
     // the content readable. Plain cyan until the common set has been seen loaded.
@@ -458,45 +516,91 @@ Ctx BeginScreen(const char* id)
         sprites::Draw(dl, *bg, c.P(1920, 0), c.P(0, 1080));
     dl->AddRectFilledMultiColor(o, ImVec2(o.x + vp->Size.x * 0.62f, e.y), IM_COL32(230, 250, 252, 170),
         IM_COL32(230, 250, 252, 0), IM_COL32(230, 250, 252, 0), IM_COL32(230, 250, 252, 170));
-    Spr(c, set::SongSelect, "HEADER", 0, 0);
+    if (!Spr(c, set::SongSelect, "HEADER", 0, 0))
+        dl->AddRectFilled(c.P(0, 0), c.P(1920, 120), IM_COL32(10, 52, 73, 218));
     return c;
 }
 
-// The main menu's footer with "Multiplayer" painted over its label, and key hints right-aligned under it.
-void Footer(const Ctx& c, std::initializer_list<std::pair<const char*, const char*>> hints)
+enum class Align { Left, Center, Right };
+
+// Anchor to the cap height. Snap each pass to full pixels so the cursor
+// animation never blurs the label between two neighbouring pixels.
+void MenuText(const Ctx& c, ImFont* font, float x, float y, const char* text, float height,
+    Align align, ImU32 color, ImU32 outline = 0, ImU32 shadow = 0, ImU32 depth = 0)
 {
-    Spr(c, set::MainMenu, "FOOTER_LEFT", 0, 1080 - 180);
-    if (Spr(c, set::MainMenu, "FOOTER_RIGHT", 1142, 1080 - 160)) {
-        c.dl->AddRectFilled(c.P(1142 + 250, 1080 - 160), c.P(1142 + 778, 1080 - 160 + 90), PinkPlate);
-        Style st;
-        st.px = 62;
-        st.color = White;
-        st.shadow = PinkShadow;
-        st.weight = 3;
-        st.spacing = 4;
-        Text(c, 1890 - TextW(st, "Multiplayer"), 1080 - 160 + 12, "Multiplayer", st);
+    if (!font) font = FallbackFont();
+    float px = std::max(1.f, std::round(height * c.s));
+    ImVec2 pos = c.P(x,y);
+    float width = font->CalcTextSizeA(px, FLT_MAX, 0, text).x;
+    if (align == Align::Center) pos.x -= width * .5f;
+    if (align == Align::Right) pos.x -= width;
+    auto* cap = font->FindGlyph('M');
+    float center = cap ? (cap->Y0 + cap->Y1) * .5f / font->FontSize : .5f;
+    pos.x = std::round(pos.x);
+    pos.y = std::round(pos.y - center * px);
+    auto draw = [&](float dx, float dy, ImU32 ink) {
+        c.dl->AddText(font, px, {pos.x + std::round(dx), pos.y + std::round(dy)}, ink, text);
+    };
+    auto stroke = [&](float dx, float dy, float radius, ImU32 ink) {
+        float r = std::max(1.f, std::round(radius * c.s));
+        for (int i = 0; i < 24; ++i) {
+            float a = i * 3.14159265f / 12;
+            draw(dx + r*std::cos(a), dy + r*std::sin(a), ink);
+        }
+    };
+    if (depth) {
+        // The menu lettering has a dark outer keyline and a solid
+        // bevel that extends below the white face.
+        stroke(2*c.s, 5*c.s, 6, shadow);
+        stroke(0, 0, 6, shadow);
+        stroke(c.s, 4*c.s, 4, depth);
+    } else if (shadow) {
+        draw(2*c.s, 6*c.s, shadow);
     }
-    // Pink chip + key name, then what it does; measured first so the row ends at the same margin as the label.
-    Style k;
-    k.font = Font::Thin;
-    k.px = 26;
-    k.color = IM_COL32(60, 20, 50, 255);
-    k.spacing = 1;
-    Style w;
-    w.px = 30;
-    w.color = IM_COL32(240, 120, 200, 255);
-    w.spacing = 1;
-    const float gap = 40;
-    float total = -gap;
-    for (auto& h : hints)
-        total += TextW(k, h.first) + 24 + 10 + TextW(w, h.second) + gap;
-    float hx = 1890 - total, hy = 1080 - 52;
-    for (auto& h : hints) {
-        float kw = TextW(k, h.first) + 24;
-        c.dl->AddRectFilled(c.P(hx, hy), c.P(hx + kw, hy + 34), IM_COL32(240, 120, 200, 255), 4 * c.s);
-        Text(c, hx + 12, hy + 4, h.first, k);
-        Text(c, hx + kw + 10, hy + 1, h.second, w);
-        hx += kw + 10 + TextW(w, h.second) + gap;
+    if (outline) stroke(0, 0, 4, outline);
+    draw(0,0,color);
+}
+
+void Footer(const Ctx& c, bool french, std::initializer_list<std::pair<const char*, const char*>> hints)
+{
+    c.dl->AddRectFilled(c.P(0,1000),c.P(1920,1080),IM_COL32(35,24,51,255));
+    Spr(c, set::MainMenu, "FOOTER_BACK", 0, 1000);
+    // Use the active language's key legends. The three keycap pieces are
+    // separate sprites so that e.g. ENTREE and ECHAP can be different widths.
+    Style key{ Font::Thin, 26, IM_COL32(60,20,50,255), 0, 0, 1 };
+    Style action{ Font::Bold, 30, IM_COL32(240,120,200,255), 0, 0, 1 };
+    float right = 1880, y = 1028;
+    for (auto it = hints.end(); it != hints.begin();) {
+        auto [name, label] = *--it;
+        bool ok = !strcmp(name,"Enter") || !strcmp(name,"Entrée");
+        bool back = !strcmp(name,"Esc");
+        // KEYTXT_P_04 means "Choose", so only use the native OK legend here.
+        const auto* legend = ok ? sprites::Find(set::MainMenu,"KEYTXT_P_02") : nullptr;
+        if (legend) {
+            right -= legend->size.x;
+            sprites::Draw(c.dl,*legend,c.P(right,y+5),c.P(right+legend->size.x,y+5+legend->size.y));
+        } else {
+            right -= TextW(action,label);
+            Text(c,right,y+2,label,action);
+        }
+        right -= 12;
+        auto& io = ImGui::GetIO();
+        bool pad = (io.BackendFlags & ImGuiBackendFlags_HasGamepad) && ImGui::GetCurrentContext()->NavInputSource == ImGuiInputSource_Gamepad;
+        if (pad && (ok || back) && Spr(c,set::MainMenu,ok ? "KEYICON_P_BTN_A" : "KEYICON_P_BTN_B",right-40,y-1)) {
+            right -= 40;
+        } else {
+            if (ok) name = french ? "ENTREE" : "ENTER";
+            if (back) name = french ? "ECHAP" : "ESC";
+            float width = TextW(key,name)+28;
+            right -= width;
+            const auto* mid = sprites::Find(set::MainMenu,"KEYBS_P_C");
+            if (mid && Spr(c,set::MainMenu,"KEYBS_P_L",right,y) && Spr(c,set::MainMenu,"KEYBS_P_R",right+width-14,y))
+                sprites::Draw(c.dl,*mid,c.P(right+14,y),c.P(right+width-14,y+38));
+            else
+                c.dl->AddRectFilled(c.P(right,y),c.P(right+width,y+38),action.color,4*c.s);
+            Text(c,right+14,y+5,name,key);
+        }
+        right -= 36;
     }
 }
 
@@ -514,13 +618,13 @@ int CaretCallback(ImGuiInputTextCallbackData* d)
     return 0;
 }
 FieldResult Field(const Ctx& c, float x, float y, float w, const char* label, std::string* value, const char* shownValue,
-    const char* hint, size_t maxLen, int key)
+    const char* hint, size_t maxLen, int key, bool secret = false)
 {
     float k = w / 876, h = 98 * k;
     FieldResult res;
     bool focused = false, hot = false;
     if (value) {
-        char buf[256];
+        char buf[512];
         strncpy_s(buf, value->c_str(), _TRUNCATE);
         ImGui::SetCursorScreenPos(c.P(x, y));
         ImGui::PushID(key);
@@ -535,10 +639,11 @@ FieldResult Field(const Ctx& c, float x, float y, float w, const char* label, st
         ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0);
         ImGui::SetNextItemWidth(w * c.s);
         size_t room = std::min(sizeof(buf), maxLen + 1);
-        res.enter = ImGui::InputText("##field", buf, room, ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackAlways,
-            CaretCallback);
+        auto flags = ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackAlways;
+        if (secret) flags |= ImGuiInputTextFlags_Password;
+        res.enter = ImGui::InputText("##field", buf, room, flags, CaretCallback);
         focused = ImGui::IsItemActive();
-        hot = ImGui::IsItemHovered();
+        hot = ImGui::IsItemHovered() || ImGui::IsItemFocused();
         res.edited = ImGui::IsItemDeactivatedAfterEdit();
         ImGui::PopStyleVar(2);
         ImGui::PopStyleColor(6);
@@ -547,7 +652,8 @@ FieldResult Field(const Ctx& c, float x, float y, float w, const char* label, st
     }
     float t = Ease(key, hot || focused);
     bool locked = !value;
-    Spr(c, set::Common, focused ? "MENU_BASE_SEL" : "MENU_BASE", x, y, k, locked ? IM_COL32(215, 215, 220, 255) : White);
+    if (!Spr(c, set::Common, focused ? "MENU_BASE_SEL" : "MENU_BASE", x, y, k, locked ? IM_COL32(215, 215, 220, 255) : White))
+        c.dl->AddRectFilled(c.P(x,y),c.P(x+w,y+h),focused ? TealDark : IM_COL32(226,237,242,255),8*c.s);
     if (t > 0)
         Spr(c, set::Common, "MENU_BASE_CURSOL", x - 6 * k, y - 2 * k, k, Alpha(White, t * (focused ? 1.0f : 0.6f)));
     Style l;
@@ -557,6 +663,7 @@ FieldResult Field(const Ctx& c, float x, float y, float w, const char* label, st
     l.color = focused ? White : InkSoft;
     Text(c, x + 48 * k + 10, y + (h - 26) / 2 - 2, label, l);
     std::string text = value ? *value : std::string(shownValue ? shownValue : "");
+    if (secret && !text.empty()) text = "************";
     Style v;
     v.px = 32;
     v.spacing = 2;
@@ -589,13 +696,20 @@ Card DrawCard(const Ctx& c, float x, float y, float w, float h, bool orange, con
             sprites::Draw(c.dl, *sp, c.P(sx, sy), c.P(sx + sw, sy + sh), tint);
     };
     c.dl->AddRectFilled(c.P(x + 10, y + 12), c.P(x + w + 10, y + h + 12), IM_COL32(0, 30, 50, 60)); // soft shadow
+    if (!sprites::Find(set::Common, "WIN_BASE")) {
+        c.dl->AddRectFilled(c.P(x, y), c.P(x+w, y+h), IM_COL32(250, 253, 255, 248));
+        c.dl->AddRectFilled(c.P(x, y), c.P(x+w, y+18), orange ? IM_COL32(255,172,26,255) : IM_COL32(0,195,195,255));
+    }
     stretch("WIN_BASE", x, y, w, h, Alpha(White, 0.96f));
     stretch(orange ? "WIN_BASE_TOP_Y" : "WIN_BASE_TOP_G", x, y, w, 30);
     stretch(orange ? "WIN_BASE_BOTTOM_Y" : "WIN_BASE_BOTTOM_G", x, y + h - 38, w, 38);
     Style st;
     st.px = 44;
     st.color = Ink;
+    while (st.px > 26 && TextW(st,title) > w-88) --st.px;
+    c.dl->PushClipRect(c.P(x+40,y+40),c.P(x+w-40,y+124),true);
     Text(c, x + 44, y + 58, title, st);
+    c.dl->PopClipRect();
     return Card{ x, y, w, h };
 }
 
@@ -611,6 +725,8 @@ bool SmallButton(const Ctx& c, float x, float y, const char* label, int key)
     float t = Ease(key, hot);
     if (const sprites::Sprite* sp = sprites::Find(set::Common, t > 0.5f ? "MENU_BASE_SEL" : "MENU_BASE"))
         sprites::Draw(c.dl, *sp, c.P(x, y), c.P(x + w, y + h));
+    else
+        c.dl->AddRectFilled(c.P(x,y),c.P(x+w,y+h),t > .5f ? TealDark : IM_COL32(232,241,247,255),8*c.s);
     st.color = t > 0.5f ? White : Ink;
     if (t > 0.5f)
         st.outline = TealDark, st.outlineW = 2;
@@ -632,7 +748,7 @@ void StatusLine(const Ctx& c, float x, float y, const std::string& text, ImU32 c
 }
 
 // A room in the server's list: a white plate row (cyan while hovered) with name, host, players and state.
-bool RoomRow(const Ctx& c, const mp::RoomInfo& r, float x, float y, float w, int key)
+bool RoomRow(const Ctx& c, const mp::RoomInfo& r, float x, float y, float w, int key, bool fr)
 {
     const float h = 74;
     Hit hit = HitTest(c, key, x, y, w, h);
@@ -640,6 +756,8 @@ bool RoomRow(const Ctx& c, const mp::RoomInfo& r, float x, float y, float w, int
     float t = Ease(key, hot);
     if (const sprites::Sprite* sp = sprites::Find(set::Common, t > 0.5f ? "MENU_BASE_SEL" : "MENU_BASE"))
         sprites::Draw(c.dl, *sp, c.P(x, y), c.P(x + w, y + h));
+    else
+        c.dl->AddRectFilled(c.P(x,y),c.P(x+w,y+h),t > .5f ? TealDark : IM_COL32(232,241,247,255),8*c.s);
     if (t > 0)
         if (const sprites::Sprite* cur = sprites::Find(set::Common, "MENU_BASE_CURSOL"))
             sprites::Draw(c.dl, *cur, c.P(x - 5, y - 2), c.P(x + w + 5, y + h + 2), Alpha(White, t));
@@ -649,7 +767,9 @@ bool RoomRow(const Ctx& c, const mp::RoomInfo& r, float x, float y, float w, int
     name.color = lit ? White : Ink;
     if (lit)
         name.outline = TealDark, name.outlineW = 2;
+    c.dl->PushClipRect(c.P(x+48,y),c.P(x+w-442,y+h),true);
     Text(c, x + 50, y + (h - 34) / 2 - 3, r.name.c_str(), name);
+    c.dl->PopClipRect();
     Style info;
     info.font = Font::Thin;
     info.px = 26;
@@ -657,17 +777,19 @@ bool RoomRow(const Ctx& c, const mp::RoomInfo& r, float x, float y, float w, int
     info.color = lit ? White : InkSoft;
     // Fixed columns: host, players, state (right-aligned to the plate's end).
     float ty = y + (h - 26) / 2 - 2;
+    c.dl->PushClipRect(c.P(x+w-430,y),c.P(x+w-295,y+h),true);
     Text(c, x + w - 430, ty, r.host.c_str(), info);
+    c.dl->PopClipRect();
     char players[16];
     snprintf(players, sizeof(players), "%d / 8", r.players);
     Text(c, x + w - 210 - TextW(info, players), ty, players, info);
-    const char* state = r.playing ? "Playing" : "Waiting";
+    const char* state = r.playing ? (fr ? "En jeu" : "Playing") : (fr ? "Libre" : "Waiting");
     Text(c, x + w - 60 - TextW(info, state), ty, state, info);
     return hit.clicked;
 }
 
 // Right-click menu of a player row (host only): our plate buttons in a small ImGui popup above the screen.
-void PlayerMenu(const Ctx& c, const mp::State& s, int& menuPlayer, RoomAction& action)
+void PlayerMenu(const Ctx& c, const mp::State& s, int& menuPlayer, RoomAction& action, bool fr)
 {
     ImGui::PushStyleColor(ImGuiCol_PopupBg, 0);
     ImGui::PushStyleColor(ImGuiCol_Border, 0);
@@ -690,11 +812,11 @@ void PlayerMenu(const Ctx& c, const mp::State& s, int& menuPlayer, RoomAction& a
             st.spacing = 1;
             st.color = IM_COL32(200, 215, 230, 255);
             Text(m, x + 22, y + 14, p->name.c_str(), st);
-            if (!p->away && SmallButton(m, x + 18, y + 50, "Give host", 201)) {
+            if (!p->away && SmallButton(m, x + 18, y + 50, fr ? "Céder le salon" : "Give host", 201)) {
                 action = { RoomAction::GiveHost, p->id };
                 ImGui::CloseCurrentPopup();
             }
-            if (SmallButton(m, x + 18, y + 116, "Kick", 202)) {
+            if (SmallButton(m, x + 18, y + 116, fr ? "Exclure" : "Kick", 202)) {
                 action = { RoomAction::Kick, p->id };
                 ImGui::CloseCurrentPopup();
             }
@@ -721,12 +843,21 @@ void SettingsMenu(const Ctx& c, const RoomView& view, RoomAction& action)
         float x = (at.x - c.o.x) / c.s, y = (at.y - c.o.y) / c.s;
         struct Row { const char* label; RoomAction::Kind kind; };
         std::vector<Row> rows;
-        if (view.host) // only the host picks how the room ranks players
-            rows.push_back({ view.accuracyMode ? "Win by: accuracy" : "Win by: score", RoomAction::ToggleMode });
-        rows.push_back({ view.ownOutfits ? "Outfits: my own" : "Outfits: the host's", RoomAction::ToggleOutfits });
-        rows.push_back({ view.showLeaderboard ? "Live leaderboard: on" : "Live leaderboard: off", RoomAction::ToggleLeaderboard });
-        rows.push_back({ view.showGaps ? "Score gaps: on" : "Score gaps: off", RoomAction::ToggleGaps });
-        rows.push_back({ view.browseSounds ? "Browse sounds: on" : "Browse sounds: off", RoomAction::ToggleBrowseSounds });
+        if (view.french) {
+            if (view.host)
+                rows.push_back({ view.accuracyMode ? "Précision" : "Score", RoomAction::ToggleMode });
+            rows.push_back({ view.ownOutfits ? "Mes tenues" : "Tenues de l'hôte", RoomAction::ToggleOutfits });
+            rows.push_back({ view.showLeaderboard ? "Classement activé" : "Classement désactivé", RoomAction::ToggleLeaderboard });
+            rows.push_back({ view.showGaps ? "Écarts affichés" : "Écarts masqués", RoomAction::ToggleGaps });
+            rows.push_back({ view.browseSounds ? "Sons activés" : "Sons désactivés", RoomAction::ToggleBrowseSounds });
+        } else {
+            if (view.host) // only the host picks how the room ranks players
+                rows.push_back({ view.accuracyMode ? "Win by: accuracy" : "Win by: score", RoomAction::ToggleMode });
+            rows.push_back({ view.ownOutfits ? "Outfits: my own" : "Outfits: the host's", RoomAction::ToggleOutfits });
+            rows.push_back({ view.showLeaderboard ? "Live leaderboard: on" : "Live leaderboard: off", RoomAction::ToggleLeaderboard });
+            rows.push_back({ view.showGaps ? "Score gaps: on" : "Score gaps: off", RoomAction::ToggleGaps });
+            rows.push_back({ view.browseSounds ? "Browse sounds: on" : "Browse sounds: off", RoomAction::ToggleBrowseSounds });
+        }
         const float w = 470, h = 22 + (float)rows.size() * 72 + 10;
         m.dl->AddRectFilled(m.P(x, y), m.P(x + w, y + h), IM_COL32(20, 30, 50, 225), 12 * c.s);
         float ry = y + 22;
@@ -745,6 +876,263 @@ void SettingsMenu(const Ctx& c, const RoomView& view, RoomAction& action)
 }
 
 } // namespace
+
+// Build the whole duet silhouette at each depth. Both handles extend
+// inside the capsules, so there is no seam or separate collar at the joint.
+static void DuetIcon(const Ctx& c, float x, float y, float scale, bool selected,
+    ImU32 ink, ImU32 rim, ImU32 depth, ImU32 edge)
+{
+    const float u = c.s * scale;
+    auto point = [&](float side, float a, float b, float dx = 0.f, float dy = 0.f) {
+        return c.P(x + scale * (.707107f * (a + side*b) + dx),
+                   y + scale * (.707107f * (b - side*a) + dy));
+    };
+    auto silhouette = [&](float border, float dx, float dy, ImU32 color) {
+        for (float side : {-1.f,1.f}) {
+            auto p = [&](float a, float b) { return point(side,a,b,dx,dy); };
+            c.dl->AddQuadFilled(p(-12-border,-34),p(12+border,-34),
+                p(7+border,56+border),p(-7-border,56+border),color);
+            c.dl->AddCircleFilled(p(0,-42), (22+border)*u, color, 48);
+        }
+    };
+    if (selected) {
+        silhouette(5, 2, 5, edge);
+        silhouette(5, 0, 0, edge);
+        silhouette(3, 1, 4, depth);
+        silhouette(3, 0, 0, rim);
+    }
+    silhouette(0, 0, 0, ink);
+    // Recessed grille slots stay inside the head and leave its outline intact.
+    for (float side : {-1.f,1.f}) {
+        for (int i = 0; i < 2; ++i) {
+            float b = -53.f + i*7, w = 10.f + i*4;
+            c.dl->AddLine(point(side,-w,b),point(side,w,b), selected ? rim : White, 3.5f*u);
+        }
+    }
+}
+
+static void MenuPlate(const Ctx& c, float x, float y, bool active, float k)
+{
+    float w = 414*k, h = active ? 90 : 72*k;
+    if (auto* sp = sprites::Find(set::MainMenu, active ? "BASE_SEL" : "BASE")) {
+        sprites::Draw(c.dl, *sp, c.P(x-w,y-h), c.P(x+w,y+h));
+    } else {
+        auto layer = [&](float inset, float dy, ImU32 color) {
+            float a = w-inset, b = h-inset;
+            ImVec2 p[] = { c.P(x-a,y+dy-b*.36f), c.P(x-a+40,y+dy-b), c.P(x+a-25,y+dy-b),
+                c.P(x+a,y+dy+b*.36f), c.P(x+a-40,y+dy+b), c.P(x-a+25,y+dy+b) };
+            c.dl->AddConvexPolyFilled(p, 6, color);
+        };
+        layer(0, 10, Shadow);
+        layer(0, 0, White);
+        layer(6, 0, active ? TealDark : IM_COL32(220,222,226,255));
+        layer(11, 0, active ? IM_COL32(0,195,198,255) : IM_COL32(250,250,250,255));
+    }
+}
+
+static Ctx MenuCanvas()
+{
+    auto* vp = ImGui::GetMainViewport();
+    float k = std::min(vp->Size.x/1920, vp->Size.y/1080);
+    return { ImGui::GetBackgroundDrawList(),
+        { vp->Pos.x+(vp->Size.x-1920*k)/2, vp->Pos.y+(vp->Size.y-1080*k)/2 }, k };
+}
+
+void DrawMultiplayerRow(const menu::Row& row, bool french, bool native)
+{
+    if (!(row.opacity > 0)) return;
+    Ctx c = MenuCanvas();
+    float x = row.x, y = row.y;
+    const bool selected = row.selected;
+    const float k = row.scale;
+    const float iconScale = (selected ? 1.18f : 1.f) * k;
+    const int glow = int(90 * std::clamp(row.highlight, 0.f, 1.f));
+    const ImU32 face = selected ? White : IM_COL32(139,141,148,255);
+    const ImU32 edge = IM_COL32(8, 92+glow, 99+glow, 255);
+    const ImU32 depth = IM_COL32(0, 144+glow, 151+glow, 255);
+    const ImU32 rim = IM_COL32(0, 155+glow, 162+glow, 255);
+    auto artwork = [&]() {
+        DuetIcon(c,x-302*iconScale,y-1,iconScale,selected,face,rim,depth,edge);
+        MenuText(c, GetFonts().menuLabel, x-(selected ? 263.f : 210.f)*k, y-7,
+            french ? "Multijoueur" : "Multiplayer", 80*k, Align::Left, face,
+            selected ? rim : 0, selected ? edge : 0, selected ? depth : 0);
+    };
+    c.dl->PushClipRect(c.P(0,0), c.P(1920,922), true);
+    if (!native) MenuPlate(c,x,y,selected,iconScale);
+    int first = c.dl->VtxBuffer.Size;
+    if (row.dim > 0) {
+        // The exit dialog's Yes/No plates sit in front of the carousel.
+        // Leave those regions to the game, including their cursor borders.
+        auto band = [&](float top, float bottom, float right) {
+            if (y+90 < top || y-90 > bottom) return;
+            c.dl->PushClipRect(c.P(0,top), c.P(right,bottom), true);
+            artwork();
+            c.dl->PopClipRect();
+        };
+        float top = 0;
+        for (const auto& answer : row.answers) {
+            if (answer.bottom <= top) continue;
+            if (answer.top > top) band(top,answer.top,1920);
+            band(std::max(top,answer.top),answer.bottom,answer.left);
+            top = answer.bottom;
+        }
+        if (top < 922) band(top,922,1920);
+        float dim = std::clamp(row.dim, 0.f, 1.f);
+        for (int i = first; i < c.dl->VtxBuffer.Size; ++i) {
+            auto& color = c.dl->VtxBuffer[i].col;
+            ImVec4 rgb = ImGui::ColorConvertU32ToFloat4(color);
+            float light = 1 - .75f*dim;
+            rgb.x *= light;
+            rgb.y = rgb.y*light + .07f*dim;
+            rgb.z = rgb.z*light + .05f*dim;
+            color = ImGui::ColorConvertFloat4ToU32(rgb);
+        }
+    } else {
+        artwork();
+    }
+    if (row.opacity < 1) {
+        for (int i = first; i < c.dl->VtxBuffer.Size; ++i) {
+            auto& color = c.dl->VtxBuffer[i].col;
+            color = Alpha(color, row.opacity);
+        }
+    }
+    c.dl->PopClipRect();
+}
+
+void DrawModeTitle(bool french)
+{
+    // Only the flat pink title field contains baked lettering. Sample its
+    // blank margin from the active language's sheet. The engine still draws
+    // the diagonal, help marquee, divider, lower pattern and all key prompts.
+    auto* right = sprites::Find(set::MainMenu, "FOOTER_RIGHT");
+    auto* font = GetFonts().menuFooter;
+    if (!right || !font) return;
+    Ctx c = MenuCanvas();
+    auto blank = *right;
+    const float du = (right->uv1.x - right->uv0.x) / 778.f;
+    const float dv = (right->uv1.y - right->uv0.y) / 160.f;
+    blank.uv0 = {right->uv0.x + du*194, right->uv0.y + dv*4};
+    blank.uv1 = {right->uv0.x + du*197, right->uv0.y + dv*87};
+    c.dl->PushClipRect(c.P(1339,924), c.P(1920,1010), true);
+    sprites::Draw(c.dl, blank, c.P(1339,924), c.P(1920,1010));
+    MenuText(c, font, 1884, 959, french ? "Multijoueur" : "Multiplayer",
+        94, Align::Right, White, 0, IM_COL32(158,40,111,255));
+    c.dl->PopClipRect();
+}
+
+ModeAction DrawModeChoice(bool french, int& selection, bool move, bool accept, bool cancel, const ModeLayout& layout)
+{
+    Ctx c = layout.native ? MenuCanvas() : BeginScreen("##md_modes");
+    if (move) selection ^= 1;
+    if (!layout.native) MenuText(c, GetFonts().menuLabel, 64, 55, french ? "Multijoueur" : "Multiplayer",
+        64, Align::Left, White, 0, Shadow);
+    ModeAction action = ModeAction::None;
+    const auto mouse = ImGui::GetIO().MouseDelta;
+    for (int i = 0; i < 2; ++i) {
+        float x = layout.x[i], y = layout.y[i];
+        bool hover = ImGui::IsMouseHoveringRect(c.P(x-364,y-66),c.P(x+364,y+66),false);
+        if (hover && (mouse.x || mouse.y || ImGui::IsMouseClicked(0))) selection = i;
+        bool selected = (layout.focused >= 0 ? layout.focused : selection) == i;
+        const char* text = i ? (french ? "En ligne" : "Online") : "Local";
+        // F8 outside the menu task has no game selector to borrow.
+        if (!layout.native) {
+            float t = Ease(401+i,selected);
+            const char* base = selected ? (i ? "SELECTOR_MIX_BASE_SEL" : "SELECTOR_ARCADE_BASE_SEL") : "SELECTOR_MODE_BASE";
+            if (auto* sp = sprites::Find(set::MainMenu,base)) {
+                x += 38*(1-t);
+                if (selected) Spr(c,set::MainMenu,"SELECTOR_MODESELECT_EFF",x-378,y-66,1,Alpha(White,t));
+                Spr(c,set::MainMenu,base,x-sp->size.x/2,y-sp->size.y/2);
+            } else {
+                MenuPlate(c,x,y,selected,selected ? .91f : .81f);
+            }
+        }
+        if (selected) {
+            // Use the main menu's raised lettering with the colour and
+            // additive animation of the selected Arcade or Mix plate.
+            int glow = int(72 * std::clamp(layout.highlight[i], 0.f, 1.f));
+            ImU32 edge = i ? IM_COL32(104+glow,28,76+glow,255) : IM_COL32(15,46+glow,100+glow,255);
+            ImU32 depth = i ? IM_COL32(182+glow,53,126+glow,255) : IM_COL32(34,90+glow,166+glow,255);
+            ImU32 rim = i ? IM_COL32(153+glow,44,106+glow,255) : IM_COL32(25,70+glow,139+glow,255);
+            int first = c.dl->VtxBuffer.Size;
+            MenuText(c, GetFonts().menuLabel, x, y-8, text, 80, Align::Center, White, rim, edge, depth);
+            if (layout.opacity[i] < 1) {
+                for (int j = first; j < c.dl->VtxBuffer.Size; ++j) {
+                    auto& color = c.dl->VtxBuffer[j].col;
+                    color = Alpha(color, layout.opacity[i]);
+                }
+            }
+        } else {
+            MenuText(c, GetFonts().menuLabel, x, y-6, text, 72, Align::Center, Alpha(InkSoft, layout.opacity[i]));
+        }
+        if ((selection == i && accept) || (hover && ImGui::IsMouseClicked(0)))
+            action = i ? ModeAction::Online : ModeAction::Local;
+    }
+    if (cancel) action = ModeAction::Back;
+    if (!layout.native) ImGui::End();
+    return action;
+}
+
+bool DrawAddressSetup(bool french, std::string& url, std::string& token)
+{
+    Ctx c = BeginScreen("##md_address");
+    Text(c,60,30,french ? "En ligne" : "Online",{Font::Bold,48,White});
+    DrawCard(c,315,200,1290,620,true,french ? "Adresse permanente" : "Permanent address");
+    Field(c,420,340,1080,french ? "Adresse" : "Address",&url,nullptr,"wss://multidiva.example.com",255,450);
+    Field(c,420,480,1080,french ? "Jeton" : "Token",&token,nullptr,
+        french ? "Jeton du tunnel Cloudflare" : "Cloudflare tunnel token",511,451,true);
+    Text(c,432,630,french ? "Ne partagez pas votre jeton. Il reste sur ce PC." : "Keep your token private. It stays on this PC.",
+        {Font::Thin,32,InkSoft});
+    bool done = SmallButton(c,432,694,french ? "Enregistrer" : "Save",452);
+    Footer(c,french,{{"Esc",french ? "Retour" : "Back"},{"Enter",french ? "Valider" : "Select"}});
+    ImGui::End();
+    return done;
+}
+
+bool DrawRoundResults(const mp::State& s, bool french)
+{
+    Ctx c = BeginScreen("##md_results");
+    Text(c,60,30,french ? "Résultats" : "Results",{Font::Bold,48,White});
+    std::string title = french ? "Classement" : "Ranking";
+    if (s.pick) {
+        title = s.pick->title.empty() ? titles::Describe(s.pick->pv) : s.pick->title;
+        const char* charts[] = {"Easy","Normal","Hard","Extreme","Extra Extreme"};
+        title += "   /   ";
+        title += charts[s.pick->edition ? 4 : std::clamp(s.pick->difficulty,0,3)];
+    }
+    DrawCard(c,70,152,1780,746,false,title.c_str());
+    const char* labels[] = {"#",french ? "Joueur" : "Player","Score","%","Grade","Cool / Fine / Safe / Sad / Miss","Combo"};
+    const float x[] = {126,205,600,805,1010,1240,1660,1810};
+    for (int j=0;j<7;++j) Text(c,x[j],282,labels[j],{Font::Bold,27,TealDark});
+    float y = 330;
+    for (const auto& r : s.results) {
+        if (y > 810) break;
+        if (r.id == s.myId || r.place == 1)
+            c.dl->AddRectFilled(c.P(104,y-10),c.P(1810,y+48),
+                r.id == s.myId ? IM_COL32(63,223,220,85) : IM_COL32(255,197,58,90));
+        const char* grades[] = {"Not Clear","Cheap","Standard","Great","Excellent","Perfect"};
+        static constexpr const char* badges[] = {"CLEAR_ICON_NOT","CLEAR_ICON_NOT","CLEAR_ICON_NORMAL",
+            "CLEAR_ICON_GREAT","CLEAR_ICON_EXCELLENT","CLEAR_ICON_PERFECT"};
+        bool badge = Spr(c,set::SongSelect,badges[std::clamp(r.grade,0,5)],x[4],y-5,.85f);
+        char percent[32], hits[96];
+        snprintf(percent,sizeof(percent),"%.2f%%",std::floor(r.completion*100+1e-6)/100);
+        snprintf(hits,sizeof(hits),"%d / %d / %d / %d / %d",r.cool,r.fine,r.safe,r.sad,r.worst);
+        const char* grade = r.failed && !r.grade && !r.maxCombo ? "Quit" : unsigned(r.grade)<6 ? grades[r.grade] : "?";
+        std::string cells[] = {std::to_string(r.place),r.name,std::to_string(r.score),percent,grade,hits,std::to_string(r.maxCombo)};
+        for (int j=0;j<7;++j) {
+            c.dl->PushClipRect(c.P(x[j],y-5),c.P(x[j+1]-12,y+46),true);
+            float left = x[j] + (j == 4 && badge ? 46.f : 0.f);
+            Style cell{Font::Bold,30,r.failed && j==4 ? IM_COL32(206,50,80,255) : Ink};
+            while (cell.px > 21 && TextW(cell,cells[j].c_str()) > x[j+1]-left-12) --cell.px;
+            Text(c,left,y,cells[j].c_str(),cell);
+            c.dl->PopClipRect();
+        }
+        y += 66;
+    }
+    Footer(c,french,{{"Esc",french ? "Retour" : "Back"}});
+    bool close = SmallButton(c,1550,26,french ? "Continuer" : "Continue",410);
+    ImGui::End();
+    return close;
+}
 
 unsigned int DifficultyColor(int d)
 {
@@ -770,15 +1158,15 @@ RoomAction DrawRoomScene(const mp::State& s, const RoomView& view)
         Style st;
         st.px = 44;
         st.color = White;
-        std::string room = "Room  " + s.roomName;
+        std::string room = (view.french ? "Salon  " : "Room  ") + s.roomName;
         Text(c, 60, 30, room.c_str(), st);
         char count[32];
-        snprintf(count, sizeof(count), "Players  %d / 8", (int)s.players.size());
+        snprintf(count, sizeof(count), view.french ? "Joueurs  %d / 8" : "Players  %d / 8", (int)s.players.size());
         st.font = Font::Thin;
         st.px = 34;
         float right = 1640;
         if (!view.inviteUrl.empty()) {
-            const char* label = view.inviteCopied ? "Copied!" : "Copy invite";
+            const char* label = view.inviteCopied ? (view.french ? "Copié !" : "Copied!") : (view.french ? "Copier le lien" : "Copy invite");
             Style b;
             b.px = 28;
             b.spacing = 1;
@@ -788,7 +1176,7 @@ RoomAction DrawRoomScene(const mp::State& s, const RoomView& view)
         }
         float cw = TextW(st, count);
         Text(c, right - 40 - cw, 36, count, st);
-        if (SmallButton(c, 1680, 24, "Leave", 301))
+        if (SmallButton(c, 1680, 24, view.french ? "Quitter" : "Leave", 301))
             action = { RoomAction::Leave };
     }
 
@@ -797,8 +1185,8 @@ RoomAction DrawRoomScene(const mp::State& s, const RoomView& view)
     {
         const float top = 144, bottom = 796, step = 122, first = 150;
         static float scroll = 0, target = 0;
-        float content = s.players.size() * step - (step - 114), view = bottom - first;
-        float maxScroll = std::max(0.0f, content - view);
+        float content = s.players.size() * step - (step - 114), viewHeight = bottom - first;
+        float maxScroll = std::max(0.0f, content - viewHeight);
         ImVec2 m = ImGui::GetIO().MousePos;
         bool overList = ImGui::IsWindowHovered() && m.y >= c.P(0, top).y && m.y < c.P(0, bottom).y && m.x < c.P(1120, 0).x;
         if (overList && ImGui::GetIO().MouseWheel != 0)
@@ -809,7 +1197,7 @@ RoomAction DrawRoomScene(const mp::State& s, const RoomView& view)
         float y = first - scroll;
         for (const mp::Player& p : s.players) {
             if (y > top - 130 && y < bottom) {
-                Hit hit = PlayerRow(c, s, p, 40 + (y - first) / step * 26.0f, y, overList);
+                Hit hit = PlayerRow(c, s, p, 40 + (y - first) / step * 26.0f, y, overList, view.french);
                 if (hit.rightClicked && host && p.id != s.myId) {
                     s_menuPlayer = p.id;
                     ImGui::OpenPopup("##playermenu");
@@ -822,14 +1210,14 @@ RoomAction DrawRoomScene(const mp::State& s, const RoomView& view)
         const sprites::Sprite* track = sprites::Find(set::SongSelect, "SCRL_BASE");
         const sprites::Sprite* thumb = sprites::Find(set::SongSelect, "SCRL_BAR_MASK");
         if (maxScroll > 0 && track && thumb) {
-            float k = view / track->size.y, tx = 1000, ty = first;
-            sprites::Draw(dl, *track, c.P(tx, ty), c.P(tx + track->size.x * k, ty + view), Alpha(White, 0.8f));
-            float f0 = scroll / content, f1 = (scroll + view) / content;
+            float k = viewHeight / track->size.y, tx = 1000, ty = first;
+            sprites::Draw(dl, *track, c.P(tx, ty), c.P(tx + track->size.x * k, ty + viewHeight), Alpha(White, 0.8f));
+            float f0 = scroll / content, f1 = (scroll + viewHeight) / content;
             sprites::Sprite part = *thumb;
             part.uv0.y = thumb->uv0.y + (thumb->uv1.y - thumb->uv0.y) * f0;
             part.uv1.y = thumb->uv0.y + (thumb->uv1.y - thumb->uv0.y) * f1;
             float tw = thumb->size.x * k, ox = (track->size.x - thumb->size.x) * k / 2;
-            sprites::Draw(dl, part, c.P(tx + ox, ty + view * f0), c.P(tx + ox + tw, ty + view * f1));
+            sprites::Draw(dl, part, c.P(tx + ox, ty + viewHeight * f0), c.P(tx + ox + tw, ty + viewHeight * f1));
         }
     }
 
@@ -838,11 +1226,11 @@ RoomAction DrawRoomScene(const mp::State& s, const RoomView& view)
     {
         float bx = 1160, by = 750;
         if (host) {
-            if (SmallButton(c, bx, by, view.botRunning ? "Remove Miku Bot" : "Add Miku Bot", 302))
+            if (SmallButton(c, bx, by, view.botRunning ? (view.french ? "Retirer le bot" : "Remove Miku Bot") : (view.french ? "Ajouter un bot" : "Add Miku Bot"), 302))
                 action = { RoomAction::ToggleBot };
             bx += 330;
         }
-        if (SmallButton(c, bx, by, "Settings", 303))
+        if (SmallButton(c, bx, by, view.french ? "Options" : "Settings", 303))
             ImGui::OpenPopup("##roomsettings");
 
         const mp::Player* me = nullptr;
@@ -853,10 +1241,10 @@ RoomAction DrawRoomScene(const mp::State& s, const RoomView& view)
         bool busy = s.roomState == "playing";
         // The host starts a round by playing any song in song select: this button just gets the screen out of
         // the way. Everyone else says they're ready.
-        if (host) {
-            if (StartButton(c, 1250, 830, "Pick a song", nullptr, !busy, 304))
+        if (host || view.mainMenu) {
+            if (StartButton(c, 1250, 830, view.mainMenu ? (view.french ? "Jeu de rythme" : "Rhythm Game") : (view.french ? "Choisir un titre" : "Pick a song"), nullptr, !busy, 304))
                 action = { RoomAction::PickSong };
-        } else if (StartButton(c, 1250, 830, ready ? "Not ready" : "Ready!", nullptr, !ready && !busy, 304)) {
+        } else if (StartButton(c, 1250, 830, ready ? (view.french ? "Annuler" : "Not ready") : (view.french ? "Prêt !" : "Ready!"), nullptr, !ready && !busy, 304)) {
             action = { RoomAction::ToggleReady };
         }
     }
@@ -880,10 +1268,10 @@ RoomAction DrawRoomScene(const mp::State& s, const RoomView& view)
             ly -= 34;
         }
         dl->PopClipRect();
-        // Enter starts typing; Enter again sends (an empty line just stops typing).
+        // T starts typing; Enter again sends (an empty line just stops typing).
         static std::string s_chat;
         static bool s_keepTyping = false; // a line was just sent: the box stays open for the next one
-        if (s_keepTyping || (!ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Enter, false)))
+        if (s_keepTyping || (!ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed('T', false)))
             ImGui::SetKeyboardFocusHere();
         s_keepTyping = false;
         ImGui::SetCursorScreenPos(c.P(56, 988 - 50));
@@ -904,7 +1292,7 @@ RoomAction DrawRoomScene(const mp::State& s, const RoomView& view)
         s_chat = buf;
         Style in = st;
         in.color = active ? White : IM_COL32(150, 165, 185, 255);
-        std::string line = active ? "> " + s_chat : s_chat.empty() ? "Press Enter to chat" : "> " + s_chat;
+        std::string line = active ? "> " + s_chat : s_chat.empty() ? (view.french ? "T pour discuter" : "Press T to chat") : "> " + s_chat;
         Text(c, 64, 988 - 16 - 28, line.c_str(), in);
         if (active && std::fmod(ImGui::GetTime(), 1.0) < 0.55) {
             std::string before = "> " + s_chat.substr(0, std::min<size_t>(s_chat.size(), (size_t)std::max(0, s_caret)));
@@ -920,9 +1308,10 @@ RoomAction DrawRoomScene(const mp::State& s, const RoomView& view)
         }
     }
 
-    PlayerMenu(c, s, s_menuPlayer, action);
+    PlayerMenu(c, s, s_menuPlayer, action, view.french);
     SettingsMenu(c, view, action);
-    Footer(c, { { "F8", "Hide" }, { "Enter", "Chat" }, { "Right click", "Player menu" } });
+    Footer(c, view.french, { { "Esc", view.french ? "Retour" : "Back" }, { "T", "Chat" },
+        { view.french ? "Clic droit" : "Right click", view.french ? "Joueur" : "Player menu" } });
     ImGui::End();
     return action;
 }
@@ -931,6 +1320,7 @@ ConnectAction DrawConnectScene(const mp::State& s, ConnectView& v)
 {
     Ctx c = BeginScreen("##md_connect");
     ConnectAction action = ConnectAction::None;
+    const bool fr = v.french;
     const bool online = s.conn == mp::Conn::Online, connecting = s.conn == mp::Conn::Connecting;
 
     // ---- header: you (picture + name), connection state on the right ----
@@ -943,12 +1333,13 @@ ConnectAction DrawConnectScene(const mp::State& s, ConnectView& v)
         Style st;
         st.px = 44;
         st.color = White;
-        Text(c, 160, 32, v.name->empty() ? "Your name" : v.name->c_str(), st);
+        Text(c, 160, 32, v.name->empty() ? (fr ? "Votre nom" : "Your name") : v.name->c_str(), st);
         st.font = Font::Thin;
         st.px = 30;
         st.spacing = 1;
-        std::string state = s.reconnecting ? "Connection lost, reconnecting..."
-            : online ? "Connected to  " + v.serverShown : connecting ? "Connecting..." : "Not connected";
+        std::string state = s.reconnecting ? (fr ? "Reconnexion..." : "Connection lost, reconnecting...")
+            : online ? (fr ? "Connecté à  " : "Connected to  ") + v.serverShown
+            : connecting ? (fr ? "Connexion..." : "Connecting...") : (fr ? "Hors ligne" : "Not connected");
         st.color = s.reconnecting ? IM_COL32(255, 190, 90, 255)
             : online ? IM_COL32(150, 240, 230, 255) : IM_COL32(220, 225, 235, 255);
         Text(c, 1880 - TextW(st, state.c_str()), 40, state.c_str(), st);
@@ -956,7 +1347,7 @@ ConnectAction DrawConnectScene(const mp::State& s, ConnectView& v)
         // Both releases, so a mismatch is easy to spot when something doesn't work.
         std::string ver = std::string("Client ") + MULTIDIVA_VERSION;
         if (online)
-            ver += "   Server " + (s.serverVersion.empty() ? std::string("unknown (older)") : s.serverVersion);
+            ver += (fr ? "   Serveur " : "   Server ") + (s.serverVersion.empty() ? std::string("unknown (older)") : s.serverVersion);
         st.px = 24;
         st.color = IM_COL32(190, 198, 212, 255);
         Text(c, 1880 - TextW(st, ver.c_str()), 86, ver.c_str(), st);
@@ -965,32 +1356,32 @@ ConnectAction DrawConnectScene(const mp::State& s, ConnectView& v)
     const float top = 170, cardH = 640;
     if (!online) {
         // ---- join: name + server, one button ----
-        Card card = DrawCard(c, 80, top, 860, cardH, false, "Join a game");
-        FieldResult name = Field(c, card.x + 40, card.y + 150, 780, "Name", connecting ? nullptr : v.name, v.name->c_str(),
-            "type a name", 25, 101);
-        FieldResult server = Field(c, card.x + 40, card.y + 260, 780, "Server", connecting ? nullptr : v.server,
-            v.server->c_str(), "address from the host", 128, 102);
+        Card card = DrawCard(c, 80, top, 860, cardH, false, v.local ? (fr ? "Réseau local" : "Local network") : (fr ? "En ligne" : "Online"));
+        FieldResult name = Field(c, card.x + 40, card.y + 150, 780, fr ? "Nom" : "Name", connecting ? nullptr : v.name, v.name->c_str(),
+            fr ? "Votre nom" : "type a name", 25, 101);
+        FieldResult server = Field(c, card.x + 40, card.y + 260, 780, fr ? "Serveur" : "Server", connecting ? nullptr : v.server,
+            v.server->c_str(), v.local ? "192.168.1.10" : (fr ? "Adresse du serveur" : "address from the host"), 128, 102);
         if (name.edited || server.edited)
             action = ConnectAction::Save;
         if (!connecting && !v.rejoinRoom.empty()) {
-            std::string label = "Rejoin " + v.rejoinRoom;
+            std::string label = (fr ? "Rejoindre " : "Rejoin ") + v.rejoinRoom;
             if (SmallButton(c, card.x + 50, card.y + 372, label.c_str(), 112))
                 action = ConnectAction::Rejoin;
         }
-        if (StartButton(c, card.x + (card.w - 530) / 2, card.y + cardH - 170, connecting ? "Connecting..." : "Join", nullptr,
+        if (StartButton(c, card.x + (card.w - 530) / 2, card.y + cardH - 170, connecting ? "..." : (fr ? "Rejoindre" : "Join"), nullptr,
                 !connecting, 104) || name.enter || server.enter)
             if (!connecting)
                 action = ConnectAction::Connect;
     } else {
         // ---- the server's rooms: click one to join, or make a new one ----
-        Card card = DrawCard(c, 80, top, 860, cardH, false, "Rooms");
+        Card card = DrawCard(c, 80, top, 860, cardH, false, fr ? "Salons" : "Rooms");
         Style count;
         count.font = Font::Thin;
         count.px = 28;
         count.spacing = 1;
         count.color = InkSoft;
         char n[32];
-        snprintf(n, sizeof(n), "%d open", (int)s.rooms.size());
+        snprintf(n, sizeof(n), fr ? "%d" : "%d open", (int)s.rooms.size());
         Text(c, card.x + card.w - 44 - TextW(count, n), card.y + 70, n, count);
         float ry = card.y + 140;
         if (s.rooms.empty()) {
@@ -999,55 +1390,65 @@ ConnectAction DrawConnectScene(const mp::State& s, ConnectView& v)
             st.px = 30;
             st.spacing = 1;
             st.color = InkSoft;
-            Text(c, card.x + 50, ry + 20, "No rooms yet: create one and invite your friends.", st);
+            Text(c, card.x + 50, ry + 20, fr ? "Créez un salon pour inviter vos amis." : "Create a room and invite your friends.", st);
         }
+        static int first = 0;
+        int last = std::max(0, (int)s.rooms.size()-3);
+        if (ImGui::IsMouseHoveringRect(c.P(card.x,ry),c.P(card.x+card.w,ry+270)))
+            first -= (int)ImGui::GetIO().MouseWheel;
+        if (last && SmallButton(c,card.x+300,card.y+50,"<",115)) first -= 3;
+        if (last && SmallButton(c,card.x+440,card.y+50,">",116)) first += 3;
+        first = std::clamp(first,0,last);
         int key = 120;
-        for (const mp::RoomInfo& r : s.rooms) {
-            if (ry > card.y + cardH - 250)
-                break; // TODO: scroll like the player list once servers get busy
-            if (RoomRow(c, r, card.x + 40, ry, 780, key++)) {
+        for (int i=first; i<std::min(first+3,(int)s.rooms.size()); ++i) {
+            const auto& r = s.rooms[i];
+            if (RoomRow(c, r, card.x + 40, ry, 780, key++, fr)) {
                 v.joinRoom = r.name;
                 action = ConnectAction::JoinRoom;
             }
             ry += 88;
         }
         float by = card.y + cardH - 170;
-        if (StartButton(c, card.x + 40, by, "Create room", nullptr, true, 110))
+        if (StartButton(c, card.x + 40, by, fr ? "Créer un salon" : "Create room", nullptr, true, 110))
             action = ConnectAction::CreateRoom;
-        if (SmallButton(c, card.x + 40 + 530 + 40, by + 12, "Disconnect", 111))
+        if (SmallButton(c, card.x + 40 + 530 + 40, by + 12, fr ? "Quitter" : "Disconnect", 111))
             action = ConnectAction::Disconnect;
     }
 
     // ---- host: one button, then the address to share while it runs ----
     {
-        Card card = DrawCard(c, 980, top, 860, cardH, true, "Host a game");
+        Card card = DrawCard(c, 980, top, 860, cardH, true, fr ? "Héberger une partie" : "Host a game");
         Style st;
         st.font = Font::Thin;
         st.px = 30;
         st.spacing = 1;
         st.color = InkSoft;
         if (v.hostPhase == ConnectView::HostPhase::Ready) {
-            Text(c, card.x + 50, card.y + 150, "Friends join with this address:", st);
-            Field(c, card.x + 40, card.y + 200, 780, "Address", nullptr, v.hostUrl.c_str(), "", 0, 105);
-            if (SmallButton(c, card.x + 40, card.y + 310, v.copied ? "Copied!" : "Copy", 106))
+            Text(c, card.x + 50, card.y + 150, fr ? "Adresse à partager avec vos amis" : "Share this address with friends", st);
+            Field(c, card.x + 40, card.y + 200, 780, fr ? "Adresse" : "Address", nullptr, v.hostUrl.c_str(), "", 0, 105);
+            if (SmallButton(c, card.x + 40, card.y + 310, v.copied ? (fr ? "Copié !" : "Copied!") : (fr ? "Copier" : "Copy"), 106))
                 action = ConnectAction::CopyAddress;
-            if (SmallButton(c, card.x + 40 + 220, card.y + 310, "Stop hosting", 107))
+            if (SmallButton(c, card.x + 40 + 220, card.y + 310, fr ? "Arrêter le serveur" : "Stop hosting", 107))
                 action = ConnectAction::StopHosting;
         } else {
             if (v.hostPhase == ConnectView::HostPhase::Busy) {
                 Text(c, card.x + 50, card.y + 150, v.hostMessage.c_str(), st);
             } else {
-                Text(c, card.x + 50, card.y + 150, "Runs a server on this PC with a free Cloudflare tunnel,", st);
-                Text(c, card.x + 50, card.y + 192, "so friends can join from anywhere.", st);
+                Text(c, card.x + 50, card.y + 150, v.local
+                    ? (fr ? "Créez une partie sur ce réseau." : "Host on this Wi-Fi or Ethernet network.")
+                    : (fr ? "Créez un serveur avec un tunnel Cloudflare." : "Host a server with a free Cloudflare tunnel."), st);
+                Text(c, card.x + 50, card.y + 192, v.local
+                    ? (fr ? "Partagez votre adresse avec les autres PC." : "Share your address with the other PCs.")
+                    : (fr ? "Invitez vos amis à vous rejoindre en ligne." : "Invite friends to join from anywhere."), st);
             }
             if (v.hostPhase == ConnectView::HostPhase::Failed)
                 StatusLine(c, card.x + 50, card.y + 260, v.hostMessage, IM_COL32(255, 120, 120, 255));
             const char* label = v.hostPhase == ConnectView::HostPhase::Busy ? "Starting..."
-                : v.permanent ? "Host (my address)" : "Host a server";
+                : fr ? "Héberger" : v.permanent ? "Host (my address)" : "Host a server";
             bool busy = v.hostPhase == ConnectView::HostPhase::Busy;
-            if (StartButton(c, card.x + (card.w - 530) / 2, card.y + cardH - 170, label, nullptr, !busy, 108) && !busy)
+            if (!online && !connecting && StartButton(c, card.x + (card.w - 530) / 2, card.y + cardH - 170, label, nullptr, !busy, 108) && !busy)
                 action = ConnectAction::Host;
-            if (!busy && SmallButton(c, card.x + 50, card.y + cardH - 260, "Permanent address...", 109))
+            if (!v.local && !busy && SmallButton(c, card.x + 50, card.y + cardH - 260, fr ? "Adresse permanente..." : "Permanent address...", 109))
                 action = ConnectAction::AddressSetup;
         }
     }
@@ -1061,9 +1462,10 @@ ConnectAction DrawConnectScene(const mp::State& s, ConnectView& v)
         StatusLine(c, 110, top + cardH + 40, v.notice, IM_COL32(255, 200, 120, 255));
 
     if (online)
-        Footer(c, { { "F8", "Hide" }, { "Click", "Join a room" } });
+        Footer(c, fr, { { "Esc", fr ? "Retour" : "Back" }, { fr ? "Entrée" : "Enter", fr ? "Valider" : "Select" } });
     else
-        Footer(c, { { "F8", "Hide" }, { "Tab", "Next field" }, { "Enter", "Join" } });
+        Footer(c, fr, { { "Esc", fr ? "Retour" : "Back" }, { "Tab", fr ? "Champ suivant" : "Next field" },
+            { fr ? "Entrée" : "Enter", fr ? "Valider" : "Select" } });
     ImGui::End();
     return action;
 }

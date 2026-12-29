@@ -186,12 +186,13 @@ constexpr DWORD ReconnectWindowMs = 55000;
 
 void HostAndConnect() { HostAndConnect(GetConfig().room); }
 
-void HostAndConnect(const std::string& joinRoom)
+void HostAndConnect(const std::string& joinRoom, bool local)
 {
     s_joinOnWelcome = joinRoom;
     const Config& cfg = GetConfig();
     host::Options options;
-    if (!cfg.tunnelToken.empty() && !cfg.tunnelUrl.empty()) {
+    options.local = local;
+    if (!local && !cfg.tunnelToken.empty() && !cfg.tunnelUrl.empty()) {
         options.permanentUrl = NormalizeWss(cfg.tunnelUrl);
         options.token = cfg.tunnelToken;
     }
@@ -245,6 +246,19 @@ void Connect(const std::string& joinRoom)
 {
     s_joinOnWelcome = joinRoom;
     ConnectTo(GetConfig().server, GetConfig().port);
+}
+
+bool ConnectLocal(const std::string& address)
+{
+    std::string ip = address;
+    if (ip.starts_with("ws://")) ip.erase(0, 5);
+    if (ip.ends_with("/ws")) ip.resize(ip.size() - 3);
+    std::string suffix = ":" + std::to_string(host::LocalPort);
+    if (ip.ends_with(suffix)) ip.resize(ip.size() - suffix.size());
+    if (!host::IsPrivateAddress(ip)) return false;
+    s_joinOnWelcome.clear();
+    ConnectTo(ip, host::LocalPort);
+    return true;
 }
 
 void Rejoin()
@@ -875,11 +889,12 @@ void Tick()
     // "Host a server": join our own server locally (no tunnel round trip) once it's up.
     // The server is confirmed running once hosting moves past StartingServer; no need to wait for the tunnel.
     if (s_connectWhenHosted) {
-        host::Phase phase = host::GetStatus().phase;
+        auto hosting = host::GetStatus();
+        host::Phase phase = hosting.phase;
         if (phase == host::Phase::Downloading || phase == host::Phase::StartingTunnel || phase == host::Phase::Ready) {
             s_connectWhenHosted = false;
             if (s.conn == Conn::Offline)
-                ConnectTo("127.0.0.1", host::LocalPort);
+                ConnectTo(hosting.local ? hosting.publicUrl : "127.0.0.1", host::LocalPort);
         } else if (phase == host::Phase::Failed || phase == host::Phase::Off) {
             s_connectWhenHosted = false;
         }

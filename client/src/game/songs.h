@@ -8,6 +8,11 @@ namespace md::songs {
 void Install(); // the song select highlight watch (hardware breakpoint, no code patch)
 void Tick();    // once per frame
 
+// Game thread only. The multiplayer page temporarily owns menu stream 0.
+void BeginMenuMusic();
+void TickMenuMusic();
+void EndMenuMusic(bool restoreMenu);
+
 // True if the song is installed (base game, DLC or mod song). difficulty < 0: any chart; edition 2: any.
 bool Has(int32_t pv, int32_t difficulty = -1, int32_t edition = 2);
 

@@ -9,6 +9,7 @@
 #include "core/mod.h"
 #include "core/version.h"
 #include "game/hooks.h"
+#include "game/main_menu.h"
 #include "game/pause_guard.h"
 #include "game/songs.h"
 #include "game/session.h"
@@ -30,6 +31,7 @@ __declspec(dllexport) void Init()
     md::sigs::Resolve();
     md::hooks::Install();
     md::pause::Install();
+    md::menu::Install();
     md::songs::Install();
 }
 

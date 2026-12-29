@@ -30,6 +30,14 @@ struct Sprite {
 void Tick();
 bool Ready(uint32_t setId);
 
+// Keep the game's localized pink Back legend resident for native key help.
+struct BackLegend {
+    unsigned id = 0;
+    float width = 0, height = 0, quitWidth = 0;
+};
+BackLegend RequestBackLegend();
+void ReleaseBackLegend();
+
 // A sprite by its short name (e.g. "SELECTOR_RHYTHMGAME_EFF"), null until its set has been seen loaded.
 const Sprite* Find(uint32_t setId, const char* name);
 

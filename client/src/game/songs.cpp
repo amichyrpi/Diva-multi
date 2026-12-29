@@ -4,6 +4,7 @@
 #include "../core/log.h"
 
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <map>
 #include <string>
@@ -154,6 +155,82 @@ static bool CodeOk()
     static const bool ok = CodeIs(addr::PvDb, addr::PvDbBytes) && CodeIs(addr::PvEntry, addr::PvEntryBytes)
         && CodeIs(addr::PvChart, addr::PvChartBytes);
     return ok;
+}
+
+namespace {
+// v1.03 reads this same saved PV at 0x1406ED58F when entering Rhythm Game.
+// The stage entry is still empty if the player just started the game.
+constexpr uintptr_t Selection = 0x1401D6520;
+constexpr uintptr_t CustomSong = 0x1404BC500, DefaultSong = 0x140581F00;
+constexpr uintptr_t CustomMusicTick = 0x140681F90, StopStream = 0x1405AB1C0;
+constexpr uintptr_t SelectorBgm = 0x1401AC090, PlayBgm = 0x1405AB150, GetVolume = 0x1405AB140;
+
+// The Customization music update reads only these three fields. It waits
+// for stream 0 to stop, starts the full PV and reapplies the game volume.
+struct MenuMusic {
+    unsigned char reserved[0x18];
+    void* song;
+    float volume;
+    unsigned char padding[0x10];
+    bool enabled;
+} music{};
+static_assert(offsetof(MenuMusic, volume) == 0x20 && offsetof(MenuMusic, enabled) == 0x34);
+
+bool MusicSupported()
+{
+    static const bool ok = CodeOk()
+        && CodeIs(Selection, {0x48,0x8D,0x05,0x25,0xFE,0x0D,0x01,0xC3})
+        && CodeIs(CustomSong, {0x48,0x83,0xEC,0x28,0x8B,0xD1,0xE8,0x15,0xF5,0xFF,0xFF})
+        && CodeIs(DefaultSong, {0x8B,0x05,0x9E,0xB1,0x6A,0x0C,0xC3})
+        && CodeIs(CustomMusicTick, {0x40,0x53,0x48,0x83,0xEC,0x20,0x48,0x8B,0xD9,0xE8,0x62,0x92,0xF2,0xFF})
+        && CodeIs(StopStream, {0x48,0x83,0xEC,0x28,0x83,0xF9,0x03,0x73,0x26})
+        && CodeIs(SelectorBgm, {0x48,0x83,0xEC,0x28,0xE8,0xC7,0xA4,0x02,0x00})
+        && CodeIs(PlayBgm, {0x48,0x83,0xEC,0x28,0x48,0x63,0xC1,0x48,0x83,0xF8,0x03})
+        && CodeIs(GetVolume, {0xE9,0x8B,0x3C,0x00,0x00});
+    return ok;
+}
+} // namespace
+
+void BeginMenuMusic()
+{
+    if (music.enabled || !MusicSupported()) return;
+    auto selection = ((uintptr_t(*)())Selection)();
+    int pv = -1;
+    if (!selection || !SafeRead(selection + 4, pv)) return;
+    // Match Customization's missing/Random fallback without writing to the save.
+    auto resolve = (void*(*)(int))CustomSong;
+    void* song = pv > 0 && Entry(pv) ? resolve(pv) : nullptr;
+    if (!song) {
+        pv = ((int(*)())DefaultSong)();
+        if (pv <= 0 || !Entry(pv)) return;
+        song = resolve(pv);
+    }
+    int id = -1;
+    std::string file;
+    float volume = ((float(*)())GetVolume)();
+    if (!song || !SafeRead((uintptr_t)song, id) || id != pv ||
+        !ReadStdString((uintptr_t)song + 0x50, file) || !std::isfinite(volume) || volume < 0) return;
+    if (!((bool(*)(int))StopStream)(0)) return;
+    music.song = song;
+    music.volume = volume;
+    music.enabled = true;
+    Log("menu: Customization music for PV %d", pv);
+}
+
+void TickMenuMusic()
+{
+    if (music.enabled) ((void(*)(MenuMusic*))CustomMusicTick)(&music);
+}
+
+void EndMenuMusic(bool restoreMenu)
+{
+    if (!music.enabled) return;
+    music = {};
+    ((bool(*)(int))StopStream)(0);
+    if (restoreMenu) {
+        const char* bgm = ((const char*(*)())SelectorBgm)();
+        if (bgm) ((bool(*)(int, const char*, bool))PlayBgm)(0, bgm, false);
+    }
 }
 
 // pv_db_pv, in ReDIVA's order: id (int32) +0x00, date +0x04, song_name (std::string, 32 bytes) +0x08, song_name_reading

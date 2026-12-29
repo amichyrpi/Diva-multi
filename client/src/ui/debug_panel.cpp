@@ -209,7 +209,7 @@ static void DrawLaunchOverride()
 
     // F8 as the full-screen screens instead of the window (work in progress).
     bool screens = !ui::ClassicLobby();
-    if (ImGui::Checkbox("Full-screen F8 screens (work in progress)", &screens))
+    if (ImGui::Checkbox("Full-screen multiplayer menus", &screens))
         ui::SetClassicLobby(!screens);
 
     // Reverse-engineering tools, only with "research=1" in multidiva.ini (some freeze the game for a while).

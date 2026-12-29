@@ -12,6 +12,10 @@
 #include "../core/log.h"
 #include "../core/mod.h"
 #include "../game/launch.h"
+#include "../game/main_menu.h"
+#include "../game/steam.h"
+#include "../mp/multiplayer.h"
+#include "room_scene.h"
 #include "../game/session.h"
 
 #include <cmath>
@@ -126,6 +130,8 @@ static void LoadFonts(float scale, float screenHeight)
         std::string bold = std::string(windir) + "\\Fonts\\segoeuib.ttf";
         const std::string& file = GetFileAttributesA(bold.c_str()) != INVALID_FILE_ATTRIBUTES ? bold : segoe;
         if (GetFileAttributesA(file.c_str()) != INVALID_FILE_ATTRIBUTES)
+            s_fonts.sceneButton = AddTextFont(file, SceneTitlePx(screenHeight));
+        if (GetFileAttributesA(file.c_str()) != INVALID_FILE_ATTRIBUTES)
             s_fonts.countdown = io.Fonts->AddFontFromFileTTF(file.c_str(), CountdownFontPx(screenHeight), nullptr, digits);
     }
     if (!s_fonts.regular) {
@@ -139,6 +145,7 @@ static void LoadFonts(float scale, float screenHeight)
         s_fonts.cardName = s_fonts.regular;
     if (!s_fonts.countdown)
         s_fonts.countdown = s_fonts.regular;
+    LoadMenuFonts(s_fonts, screenHeight);
     // The full-screen screens' fallback fonts (used until the game's own font sheet has been found): never null.
     if (!s_fonts.sceneTitle)
         s_fonts.sceneTitle = s_fonts.hintTitle ? s_fonts.hintTitle : s_fonts.regular;
@@ -247,8 +254,10 @@ static void PollHotkeys()
     if (f8Down && !s_f8WasDown) {
         if (ctrl)
             s_debugPanelOpen = !s_debugPanelOpen;
-        else
+        else if (!g_session.inSong || ClassicLobby()) {
             s_lobbyOpen = !s_lobbyOpen;
+            if (s_lobbyOpen && !ClassicLobby()) OpenMultiplayer();
+        }
     }
     s_f8WasDown = f8Down;
 
@@ -279,6 +288,7 @@ void OverlayFrame(IDXGISwapChain* swapChain)
         s_lobbyOpen = false;
         s_reopenLobby = true;
     }
+    if (TakeSongSelectRequest()) s_reopenLobby = true;
     if (!g_session.inSong && s_reopenLobby && launch::InSongSelect()) {
         s_lobbyOpen = true;
         s_reopenLobby = false;
@@ -295,7 +305,15 @@ void OverlayFrame(IDXGISwapChain* swapChain)
         s_lastTyping = GetTickCount();
     // A full-screen multiplayer screen covers the game: none of its keys may reach the game (arrows and Enter
     // would drive song select behind it).
-    bool screen = s_lobbyOpen && !s_hidden && LobbyIsFullScreen();
+    bool results = mp::Get().showResults && !g_session.inSong && !ClassicLobby();
+    bool screen = !s_hidden && (results || (s_lobbyOpen && !ClassicLobby()));
+    auto& io = ImGui::GetIO();
+    constexpr int navigation = ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
+    io.ConfigFlags &= ~navigation;
+    if (screen) {
+        io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
+        if (results || !ChoosingMode()) io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    }
     SetKeyboardBlocked(screen || GetTickCount() - s_lastTyping < KeyboardBlockGraceMs);
 
     // New characters on screen or typed: rebuild the font atlas (the DX11 backend re-uploads it in NewFrame).
@@ -312,12 +330,27 @@ void OverlayFrame(IDXGISwapChain* swapChain)
 
     ImGui_ImplDX11_NewFrame();
     ImGui_ImplWin32_NewFrame();
+    if (screen && !ChoosingMode() && !io.WantTextInput && io.KeysDown[VK_RETURN])
+        io.NavInputs[ImGuiNavInput_Activate] = 1;
     ImGui::NewFrame();
 
-    sprites::Tick(); // copy the game's sprite sets once it has loaded them
+    sprites::Tick();
+    // Never replace a game row until both native plates and its font are available.
+    menu::SetEnabled(!s_hidden && sprites::Find(sprites::set::MainMenu, "BASE")
+        && sprites::Find(sprites::set::MainMenu, "BASE_SEL") && s_fonts.menuLabel);
+    auto row = menu::TakeDrawnRow();
     if (!s_hidden) {
-        if (s_lobbyOpen)
+        bool open = menu::TakeOpen();
+        if (row.visible && !screen)
+            DrawMultiplayerRow(row, steam::French(), true);
+        if (open && !results) {
+            OpenMultiplayer();
+            s_lobbyOpen = true;
+            launch::PlayGameSound("se_ft_sys_enter_01");
+            // Start drawing next frame. The opening tap belongs to the main menu.
+        } else if (s_lobbyOpen && !results) {
             DrawLobby(&s_lobbyOpen);
+        }
         DrawRoundOverlays();
         if (sprites::TestEnabled())
             sprites::DrawTest();
@@ -325,6 +358,10 @@ void OverlayFrame(IDXGISwapChain* swapChain)
             DrawDebugPanel(&s_debugPanelOpen);
         DrawBugReport();
     }
+    bool modal = !s_hidden && !ClassicLobby() && (s_lobbyOpen || (mp::Get().showResults && !g_session.inSong));
+    menu::SetModal(modal, s_lobbyOpen && !results && ChoosingMode() ? ModeChoice() : -1);
+    if (screen && !modal) s_lastTyping = GetTickCount();
+    SetKeyboardBlocked(modal || GetTickCount() - s_lastTyping < KeyboardBlockGraceMs);
     EndFrameEscape();
 
     ImGui::Render();
@@ -362,6 +399,8 @@ void OverlayShutdown()
     if (!s_ready)
         return;
     s_ready = false;
+    menu::SetModal(false);
+    menu::SetEnabled(false);
 
     if (s_originalWndProc)
         SetWindowLongPtrW(s_window, GWLP_WNDPROC, (LONG_PTR)s_originalWndProc);

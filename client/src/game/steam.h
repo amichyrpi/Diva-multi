@@ -5,6 +5,8 @@
 // Steam avatars through the game's own steam_api64.dll (flat API, already initialised by the game).
 namespace md::steam {
 
+bool French();
+
 // 0 if Steam isn't available.
 uint64_t MySteamId();
 

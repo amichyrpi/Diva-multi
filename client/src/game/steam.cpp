@@ -16,6 +16,22 @@ using GetImageRgbaFn = bool(__cdecl*)(void* utils, int image, uint8_t* dest, int
 using GetRelationshipFn = int(__cdecl*)(void* friends, uint64_t steamId);
 constexpr int RelationshipFriend = 3; // k_EFriendRelationshipFriend
 
+bool French()
+{
+    static bool french = [] {
+        HMODULE dll = GetModuleHandleW(L"steam_api64.dll");
+        if (dll) {
+            auto apps = (GetInterfaceFn)GetProcAddress(dll, "SteamAPI_SteamApps_v008");
+            auto language = (const char*(*)(void*))GetProcAddress(dll,"SteamAPI_ISteamApps_GetCurrentGameLanguage");
+            void* api = apps ? apps() : nullptr;
+            const char* name = api && language ? language(api) : nullptr;
+            if (name && *name) return strcmp(name, "french") == 0;
+        }
+        return PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_FRENCH;
+    }();
+    return french;
+}
+
 struct Api {
     bool ok = false;
     void* user = nullptr;

@@ -174,6 +174,68 @@ is silent in the background. The focus flag (`0x1406083B0` = window object `0x14
 {4,5}) is only read by the two pause requests (`0x140268460`, `0x14061FF10`) and the input system
 (`0x1402AA419` -> `0x1402AC250`, input ignored while unfocused): the mute is not there.
 
+## Main menu and multiplayer
+
+The v1.03 hook in client/src/game/main_menu.cpp uses the running Steam game's
+main menu task. The six native actions keep their original indices. Multiplayer
+is a seventh position between Rhythm Game and Customization. A temporary view
+of the native selector rotates the existing AET layer names for each refresh.
+Only the layer handles are copied back. Multiplayer keeps the engine's animated
+row. During that instance's draw, the video callback skips its original label.
+The renderer positions the localized caption and microphone icon on the base.
+The adjacent Rhythm Game instance still draws its own label normally.
+The row follows the AET handle through other buttons' confirmation and exit
+animations. Only a submitted base produces a caption for the current frame.
+The interactive phase still gates input. The caption and microphones combine
+the base layer opacity with the full-screen fade read by the menu controller
+at 0x14043DDC0. During departure (phase 10), a reset of the fade cannot reveal
+the old row again.
+
+The Multiplayer hint uses the native p_help_text_c anchor, font and print
+renderer with its own scroll offset. Leave the global localization lookup
+alone. The startup caller at 0x1403FD276 uses R8 after that call and a
+normal C++ hook can clobber it. If the print signatures differ, the mod
+skips just the hint.
+
+The mode picker is a separate page hosted by the suspended main menu task.
+Refresh event 4 releases the carousel. The page uses the v1.03 WAIT_SCREEN
+helpers for loading_bg and now_loading with two private AET handles. Only
+the controller starts and stops them. Back, F9 and a phase change also
+release them. The 900 ms transition is skipped if the signatures differ.
+Opening a lobby and backing up to the picker does not replay the loader.
+
+The menu footer dispatch submits the Arcade/Mix plates and then draws both
+native footer halves. The Main Menu title is part of FOOTER_RIGHT. The
+picker samples an unlettered column of that sprite to change just the
+title field. Selected labels use the main carousel's bevel and follow
+the native plate's additive highlight. The inactive button rests at
+frame 12 after its entrance settles. Looping from
+frame 7 repeats the horizontal overshoot. Each draw restores the original
+position, flags and frame.
+
+The suspended menu yields a zero position for the keyboard prompts.
+A draw-local view supplies key_help_anm's settled origin (964, 1048)
+to the PC renderer at 0x14060A1B0. The game still draws the original
+keycaps, bindings and text. Customization supplies KEYTXT_P_01 (Back) in place of
+KEYTXT_P_21 (Quit) for the duration of a draw. The same legend substitution
+applies to pad AETs. Release the requested sprite set on page exit.
+The UI preview checks that the picker leaves the footer outside the
+title field untouched.
+
+The saved song is at +4 in the selection record returned by 0x1401D6520.
+Song select reads it at 0x1406ED58F. The page stops stream 0 before
+loading, then calls Customization's music update at 0x140681F90 with the
+selected PV, game volume and playback enable flag. Back restores the menu
+track selected by 0x1401AC090. Outside this task F8 uses a standalone screen.
+
+The active sets here are SPR_NSWGAM_MENU (2976), SPR_NSWGAM_CMN (2970)
+and SPR_NSWGAM_SONGSELECTOR (2981). The DLL references the running game's
+resources without installing replacement sheets or AET archives.
+
+For a new executable version, check the controller, selector, refresh,
+layout pointers, indices and layer handles again. Unrecognized layouts
+or missing main menu plates keep the six stock actions. F8 remains available.
+
 ## UI assets (research for the official-looking room screen)
 
 - Menu art lives in `diva_main.cpk` (23 GB, CRI CPK v7, files 2048-aligned from TocOffset 0x800, not
@@ -206,7 +268,7 @@ is silent in the background. The focus flag (`0x1406083B0` = window object `0x14
   spriteCount, spritesOffset; set = u32 id, nameOffset, fileNameOffset, index), not its id: 2970 = SPR_NSWGAM_CMN,
   2971 CMNBG, 2976 MENU, 2977 MENUBG, 2980 RESULT, 2981 SONGSELECTOR; fonts 1903 SPR_FNT_36, 1907 SPR_FNT_36LATIN9,
   1909 SPR_FNT_BOLD36, 1913 SPR_FNT_BOLD36LATIN9, 1914 SPR_FNT_CMN (old digit strips NUM12X16...NUM56X46).
-  The user's game runs in English (rom_steam_en sets); only the keyboard is French (key chips say ENTREE/ECHAP).
+  Multiplayer queries Steam for the current game language. Keyboard labels alone do not identify it.
 
 ## Font (research for our text in the game's font)
 

@@ -113,7 +113,8 @@ const Player* Me();
 void Connect();   // uses GetConfig() server/port/name, joins GetConfig().room
 void Connect(const std::string& joinRoom); // "" = stay in the lobby (room list)
 void HostAndConnect(); // start hosting (net/host.h) and join our own server once it runs
-void HostAndConnect(const std::string& joinRoom);
+void HostAndConnect(const std::string& joinRoom, bool local = false);
+bool ConnectLocal(const std::string& address);
 void Disconnect();
 void Rejoin(); // after a drop: the same server again, and back into State::rejoinRoom
 void JoinRoom(const std::string& room);

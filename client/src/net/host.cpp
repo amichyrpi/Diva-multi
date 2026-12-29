@@ -2,6 +2,9 @@
 #include "../core/log.h"
 #include "../core/mod.h"
 
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <iphlpapi.h>
 #include <windows.h>
 #include <softpub.h>
 #include <wincrypt.h>
@@ -54,15 +57,61 @@ static std::wstring BinDir() { return ModDir() + L"\\bin"; }
 
 // ---- HTTP ----
 
-// GET http://127.0.0.1:port/healthz == "ok"
-static bool ServerAlive()
+bool IsPrivateAddress(const std::string& ip)
+{
+    IN_ADDR addr{};
+    if (InetPtonA(AF_INET, ip.c_str(), &addr) != 1) return false;
+    auto b = addr.S_un.S_un_b;
+    return b.s_b1 == 10 || (b.s_b1 == 172 && b.s_b2 >= 16 && b.s_b2 <= 31)
+        || (b.s_b1 == 192 && b.s_b2 == 168);
+}
+
+// Prefer an active Ethernet/Wi-Fi adapter with a gateway. Bind only its
+// private address so choosing Local never opens the public interfaces.
+static std::string LanAddress()
+{
+    ULONG bytes = 15000;
+    std::vector<unsigned char> data(bytes);
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        data.resize(bytes);
+        auto* list = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(data.data());
+        ULONG result = GetAdaptersAddresses(AF_INET, GAA_FLAG_INCLUDE_GATEWAYS, nullptr, list, &bytes);
+        if (result == ERROR_BUFFER_OVERFLOW) continue;
+        if (result != NO_ERROR) return {};
+        std::string best;
+        bool gateway = false;
+        ULONG metric = ULONG_MAX;
+        for (auto* a = list; a; a = a->Next) {
+            if (a->OperStatus != IfOperStatusUp ||
+                (a->IfType != IF_TYPE_ETHERNET_CSMACD && a->IfType != IF_TYPE_IEEE80211)) continue;
+            bool routed = a->FirstGatewayAddress != nullptr;
+            if (gateway && !routed) continue;
+            if (gateway == routed && metric <= a->Ipv4Metric) continue;
+            for (auto* u = a->FirstUnicastAddress; u; u = u->Next) {
+                auto* addr = reinterpret_cast<sockaddr_in*>(u->Address.lpSockaddr);
+                char ip[INET_ADDRSTRLEN]{};
+                if (addr && addr->sin_family == AF_INET && InetNtopA(AF_INET, &addr->sin_addr, ip, sizeof(ip))
+                    && IsPrivateAddress(ip)) {
+                    best = ip;
+                    gateway = routed;
+                    metric = a->Ipv4Metric;
+                    break;
+                }
+            }
+        }
+        return best;
+    }
+    return {};
+}
+
+static bool ServerAlive(const std::wstring& address)
 {
     HINTERNET session = WinHttpOpen(L"MultiDiva", WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0);
     if (!session)
         return false;
     WinHttpSetTimeouts(session, 1000, 1000, 1000, 1000);
     bool ok = false;
-    HINTERNET connect = WinHttpConnect(session, L"127.0.0.1", LocalPort, 0);
+    HINTERNET connect = WinHttpConnect(session, address.c_str(), LocalPort, 0);
     HINTERNET request = connect ? WinHttpOpenRequest(connect, L"GET", L"/healthz", nullptr, nullptr, nullptr, 0) : nullptr;
     if (request && WinHttpSendRequest(request, nullptr, 0, nullptr, 0, 0, 0) && WinHttpReceiveResponse(request, nullptr)) {
         char buf[8] = {};
@@ -230,17 +279,31 @@ static void Run()
 {
     // 1. Server: reuse one that is already running on the port, else start the bundled one.
     Set(Phase::StartingServer, "Starting the server...");
-    if (!ServerAlive()) {
+    const std::string ip = s_options.local ? LanAddress() : "127.0.0.1";
+    if (ip.empty()) return Set(Phase::Failed, "Connect to a private Wi-Fi or Ethernet network first.");
+    const std::wstring address(ip.begin(), ip.end());
+    bool running = ServerAlive(address);
+    if (running && s_options.local) return Set(Phase::Failed, "LAN port 3939 is already in use.");
+    if (!running) {
         std::wstring exe = BinDir() + L"\\multidiva-server.exe";
         if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES)
             return Set(Phase::Failed, "multidiva-server.exe is missing from mods\\MultiDiva\\bin.");
-        s_serverProc = Spawn(L"\"" + exe + L"\" -addr 127.0.0.1:" + std::to_wstring(LocalPort), nullptr);
+        s_serverProc = Spawn(L"\"" + exe + L"\" -addr " + address + L":" + std::to_wstring(LocalPort)
+            + (s_options.local ? L" -spectate=false" : L""), nullptr);
         if (!s_serverProc)
             return Set(Phase::Failed, "Could not start the server.");
-        for (int i = 0; i < 50 && !s_stop && !ServerAlive(); i++)
+        for (int i = 0; i < 50 && !s_stop && !ServerAlive(address); i++)
             Sleep(100);
-        if (!ServerAlive())
+        if (!ServerAlive(address))
             return Set(Phase::Failed, "The server did not start (is port 3939 in use?).");
+    }
+
+    if (s_options.local) {
+        {
+            std::lock_guard lock(s_mutex);
+            s_status.publicUrl = "ws://" + ip + ":" + std::to_string(LocalPort) + "/ws";
+        }
+        return Set(Phase::Ready, "Hosting on the local network.");
     }
 
     // 2. cloudflared: download once (outside the mod folder, so updates keep it), and always check Cloudflare's
@@ -323,6 +386,8 @@ void Start(const Options& options)
     {
         std::lock_guard lock(s_mutex);
         s_status = Status{};
+        s_status.local = options.local;
+        s_status.phase = Phase::StartingServer;
     }
     s_thread = std::thread(Run);
 }

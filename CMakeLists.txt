@@ -26,6 +26,7 @@ add_library(MultiDiva SHARED
     client/src/core/mod.cpp
     client/src/game/hooks.cpp
     client/src/game/launch.cpp
+    client/src/game/main_menu.cpp
     client/src/game/memory.cpp
     client/src/game/memscan.cpp
     client/src/game/round_finder.cpp
@@ -88,6 +89,8 @@ target_link_libraries(MultiDiva PRIVATE
     dwmapi
     psapi
     winhttp
+    iphlpapi
+    ws2_32
     dinput8
     dxguid
     wintrust

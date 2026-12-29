@@ -9,6 +9,7 @@
 namespace md::pause {
 
 void Install();
+bool RawTap(void* input, int button);
 
 // Set every frame: true while this player is in a multiplayer round and the song is playing.
 void SetGuardActive(bool active);

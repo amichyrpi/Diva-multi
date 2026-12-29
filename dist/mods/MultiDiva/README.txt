@@ -7,17 +7,21 @@ INSTALL
   game's "mods" folder.
 
 PLAY
-  F8  open MultiDiva2 (connect, room, chat)
-  F9  hide everything MultiDiva2 shows
-  Ctrl+F8  debug panel
+  Open Multiplayer under Rhythm Game, or press F8.
+  Choose Local for separate PCs on the same private network, or Online
+  for an internet server. Use Local only on networks you trust.
+  Choose Host to share an invite, or paste the address into Server and
+  select Join. Then create a room or pick one from the list.
 
-  To join a friend: paste the address they send you (wss://...) into "Server",
-  then Connect. To host: "Host a server" at the bottom of the F8 window, then
-  click "Copy invite" and send your friends the address.
+  Choose Rhythm Game from your room, then confirm it on the main menu.
+  On song select, guests select Ready. The host starts a song everyone
+  owns with matching DLC and song mods.
 
-  Everyone ticks "Ready" and waits on the song select screen. The host starts
-  any song as usual and it starts for everyone, at the same moment.
-  Pick songs every player owns (same DLC / same song mods).
+  Esc       Back
+  T         Chat in the room
+  F8        Open or hide multiplayer
+  F9        Hide or restore all MultiDiva UI
+  Ctrl+F8   Debug panel and classic window option
 
 BUG REPORTS
   Open an issue on GitHub (github.com/lkat7/MultiDiva2) and attach

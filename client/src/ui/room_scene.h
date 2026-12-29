@@ -1,5 +1,6 @@
 #pragma once
 #include "../mp/multiplayer.h"
+#include "../game/main_menu.h"
 
 #include <array>
 #include <cstdint>
@@ -11,8 +12,12 @@
 // keeps these screens free of networking (tools/ui-preview renders them with made-up state).
 namespace md::ui {
 
+struct Fonts;
+void LoadMenuFonts(Fonts& fonts, float screenHeight);
+
 // What the room screen shows besides mp::State.
 struct RoomView {
+    bool french = false, mainMenu = false;
     std::string status; // the round's state in a line (who's missing the song, waiting for N players...)
     enum class Tone { Normal, Good, Bad } statusTone = Tone::Normal;
     bool botRunning = false;
@@ -46,10 +51,25 @@ struct RoomAction {
     std::string text; // Chat
 };
 
+// Position is the centre of the game's current AET slot, in authored pixels.
+void DrawMultiplayerRow(const menu::Row& row, bool french, bool native = false);
+void DrawModeTitle(bool french);
+struct ModeLayout {
+    bool native = false;
+    float x[2] = {517,564}, y[2] = {406,586};
+    float opacity[2] = {1,1};
+    float highlight[2]{};
+    int focused = -1; // selection the game painted this frame
+};
+enum class ModeAction { None, Local, Online, Back };
+ModeAction DrawModeChoice(bool french, int& selection, bool move, bool accept, bool cancel, const ModeLayout& layout = {});
+bool DrawAddressSetup(bool french, std::string& url, std::string& token);
+bool DrawRoundResults(const mp::State& state, bool french);
 RoomAction DrawRoomScene(const mp::State& s, const RoomView& view);
 
 // What the connect screen shows and edits besides mp::State. `name` and `server` are edited in place.
 struct ConnectView {
+    bool local = false, french = false;
     std::string* name = nullptr;
     std::string* server = nullptr;
     std::string serverShown; // the address we're connected to

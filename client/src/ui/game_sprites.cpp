@@ -261,6 +261,65 @@ static void TickJackets()
 
 } // namespace jk
 
+#ifndef MD_SPRITE_PACK
+namespace {
+// Main Menu has Quit and OK. Customization supplies the corresponding
+// pink Back sprite. The game must own its texture until the last draw.
+constexpr uint32_t CustomSet = 0x1002, CustomIndex = 2972;
+constexpr uint32_t BackId = 59483, QuitId = 59591;
+bool requestedBack;
+BackLegend legend;
+
+bool LegendSize(uint32_t id, uint32_t set, const char* expected, float& width, float& height)
+{
+    constexpr uintptr_t SpriteEntry = 0x1405BC870;
+    const unsigned char expectedCode[] = {0x89,0x54,0x24,0x10,0x48,0x83,0xEC,0x38};
+    unsigned char code[sizeof(expectedCode)]{};
+    if (!SafeRead(SpriteEntry, code) || memcmp(code, expectedCode, sizeof(code))) return false;
+    auto entry = ((uintptr_t(*)(void*, uint32_t))SpriteEntry)(nullptr, id);
+    uint32_t packed = 0, count = 0;
+    if (!entry || !SafeRead(entry + 0x18, packed) || (packed >> 16) != set) return false;
+    const unsigned index = packed & 0xFFFF;
+    uintptr_t node = FindSetNode(set), header = 0, names = 0, name = 0, infos = 0;
+    char actual[16]{};
+    if (!node || !SafeRead(node + addr::NodeSet + addr::SetHeader, header) || !header
+        || !SafeRead(header + 12, count) || index >= count || strlen(expected) >= sizeof(actual)
+        || !SafeRead(header + 0x20, names) || !SafeRead(names + index * 8, name)
+        || !SafeCopy(actual, (const void*)name, strlen(expected)+1) || strcmp(actual, expected)
+        || !SafeRead(header + 0x10, infos)) return false;
+    return SafeRead(infos + index*40 + 32, width) && width > 0 && width < 600
+        && SafeRead(infos + index*40 + 36, height) && height > 0 && height < 80;
+}
+} // namespace
+
+BackLegend RequestBackLegend()
+{
+    if (legend.id || !jk::CodeLooksRight()) return legend;
+    if (!requestedBack) {
+        auto entry = ((jk::SetEntryFn)jk::SetEntry)(nullptr, CustomSet);
+        uint32_t index = 0;
+        if (!entry || !SafeRead((uintptr_t)entry + 0x28, index) || index != CustomIndex) return {};
+        jk::Range none{};
+        ((jk::IdFn)jk::Request)(CustomSet, &none);
+        requestedBack = true;
+    }
+    ((jk::Id1Fn)jk::Wait)(CustomSet);
+    float h = 0;
+    if (jk::SetReadyNow(CustomIndex)
+        && LegendSize(BackId, CustomIndex, "KEYTXT_P_01", legend.width, legend.height)
+        && LegendSize(QuitId, set::MainMenu, "KEYTXT_P_21", legend.quitWidth, h))
+        legend.id = BackId;
+    return legend;
+}
+
+void ReleaseBackLegend()
+{
+    if (requestedBack) ((jk::Id1Fn)jk::Free)(CustomSet);
+    requestedBack = false;
+    legend = {};
+}
+#endif
+
 const Sprite* Jacket(int pv)
 {
     if (pv < 0)

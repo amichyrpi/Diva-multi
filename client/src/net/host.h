@@ -9,9 +9,10 @@ namespace md::host {
 enum class Phase { Off, StartingServer, Downloading, StartingTunnel, Ready, Failed };
 
 struct Status {
+    bool local = false;
     Phase phase = Phase::Off;
     std::string message;   // what's happening / what went wrong
-    std::string publicUrl; // wss://name.trycloudflare.com once ready
+    std::string publicUrl; // shareable ws:// LAN or wss:// tunnel address
     float progress = 0;    // cloudflared download, 0..1
 };
 
@@ -20,7 +21,10 @@ bool IsActive(); // anything but Off / Failed
 
 constexpr int LocalPort = 3939;
 
+bool IsPrivateAddress(const std::string& ip);
+
 struct Options {
+    bool local = false;
     // Both set: run the user's own named Cloudflare tunnel (fixed address) instead of a quick tunnel.
     std::string permanentUrl; // wss://multidiva.example.com
     std::string token;        // tunnel token from the Cloudflare dashboard
