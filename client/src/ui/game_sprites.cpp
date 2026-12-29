@@ -32,7 +32,7 @@ struct SetCache {
     std::vector<ID3D11ShaderResourceView*> views; // our references
 };
 
-static const uint32_t s_wanted[] = { set::MainMenu, set::Common, set::SongSelect, set::FontThin, set::FontBold };
+static const uint32_t s_wanted[] = { set::MainMenu, set::Common, set::SongSelect, set::Gameplay, set::FontThin, set::FontBold };
 static std::map<uint32_t, SetCache> s_sets;
 
 static uintptr_t FindSetNode(uint32_t id)
@@ -123,6 +123,7 @@ static bool CopySet(uint32_t id, SetCache& out)
         if (!SafeRead(infos + i * sizeof(Info), info) || !SafeRead(names + i * 8, namePtr)
             || !SafeCopy(name, (const void*)namePtr, sizeof(name) - 1) || info.texture >= texCount)
             continue;
+        if (id == set::Gameplay && strncmp(name, "TOPMENU_BTN", 11)) continue;
         Sprite s;
         s.srv = views[info.texture];
         s.uv0 = ImVec2(info.u0, 1.0f - info.v0); // sheets are stored bottom-up
@@ -131,7 +132,17 @@ static bool CopySet(uint32_t id, SetCache& out)
         s.ycbcr = ycbcr[info.texture];
         out.sprites[name] = s;
     }
-    out.views = std::move(views);
+    // Keep only the pause button sheet(s) after leaving gameplay.
+    if (id == set::Gameplay) {
+        for (auto* view : views) {
+            bool used = false;
+            for (const auto& entry : out.sprites) used |= entry.second.srv == view;
+            if (used) out.views.push_back(view);
+            else view->Release();
+        }
+    } else {
+        out.views = std::move(views);
+    }
     out.done = true;
     Log("sprites: set %u copied: %zu sprites, %u textures", id, out.sprites.size(), texCount);
     return true;

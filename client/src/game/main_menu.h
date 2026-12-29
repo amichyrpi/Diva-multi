@@ -29,16 +29,26 @@ bool ModePageVisible();
 bool EnteringModes();
 Row ModeRow(int slot);
 bool TakeOpen();
-enum class ConnectionPage { None, Local, Online, Rooms, Address };
+enum class ConnectionPage { None, Local, Online, Rooms, Address, Lobby, LobbyOptions };
+constexpr bool IsLobby(ConnectionPage page) {
+    return page == ConnectionPage::Lobby || page == ConnectionPage::LobbyOptions;
+}
 // Geometry shared by the game's common windows and their editable contents.
 struct Panel { float x, y, w, h; };
 constexpr Panel JoinPanel{80,170,860,640}, HostPanel{980,170,860,640}, AddressPanel{315,200,1290,620};
 struct ActionPlate {
     float x = 0, y = 0, width = 0;
     bool focused = false;
+    float height = 90;
+    // The lobby composites the game cursor above its own background.
+    Panel cursor{};
+    float cursorAlpha = 0, glow = 0;
 };
 struct ConnectionActions {
-    enum Slot { Join, Host, CreateRoom, Disconnect, Copy, Stop, Save, AddressSetup, Rejoin, Count };
+    enum Slot {
+        Join, Host, CreateRoom, Disconnect, Copy, Stop, Save, AddressSetup, Rejoin,
+        Invite, Leave, Bot, Settings, Play, Song, Rules, Outfits, Ranking, Gaps, Sounds, Count
+    };
     ActionPlate plates[Count]{};
 };
 void SetConnectionActions(const ConnectionActions& actions);
@@ -47,8 +57,9 @@ struct ConnectionLayout {
     float opacity = 1;
     bool windows = false;
     ConnectionActions drawn;
+    bool lobbyBackdrop = false;
 };
-ConnectionLayout GetConnectionLayout();
+ConnectionLayout GetConnectionLayout(ConnectionPage requested);
 void SetModal(bool open, int mode = -1, ConnectionPage connection = ConnectionPage::None);
 void ReturnToRhythm();
 bool Tapped(int button); // game's mapped buttons, including controller

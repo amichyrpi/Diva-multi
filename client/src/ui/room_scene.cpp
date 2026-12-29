@@ -43,6 +43,7 @@ void LoadMenuFonts(Fonts& fonts, float screenHeight)
     };
     fonts.menuLabel = load("seguibl.ttf", 80);
     fonts.menuFooter = load("seguibl.ttf", 94);
+    fonts.pauseLabel = load("segoeuib.ttf", 64);
 }
 
 float SceneTitlePx(float h) { return std::round(h * 0.052f); }
@@ -181,7 +182,9 @@ Hit HitTest(const Ctx& c, int key, float x, float y, float w, float h)
         r.clicked = ImGui::Button("##hit", size);
         ImGui::PopStyleColor(4);
     }
-    r.hovered = ImGui::IsItemHovered() || ImGui::IsItemFocused();
+    // IsItemHovered already follows keyboard/pad navigation in this
+    // ImGui version. IsItemFocused also remembers a previous mouse click.
+    r.hovered = ImGui::IsItemHovered();
     r.rightClicked = ImGui::IsItemClicked(ImGuiMouseButton_Right);
     ImGui::PopID();
     return r;
@@ -315,8 +318,12 @@ Hit PlayerRow(const Ctx& c, const mp::State& s, const mp::Player& p, float x, fl
 
     Style name;
     name.px = Lerp(Normal.namePx, Selected.namePx * grow, t);
-    std::string label = p.name + (p.id == s.myId ? "  (you)" : "");
-    Text(c, lx(Normal.nameX, Selected.nameX), ly(Normal.nameY, Selected.nameY), label.c_str(), name);
+    std::string label = p.name + (p.id == s.myId ? (french ? "  (vous)" : "  (you)") : "");
+    float left = lx(Normal.nameX, Selected.nameX), right = lx(Normal.w-56, Selected.w-56);
+    while (name.px > 26 && TextW(name,label.c_str()) > right-left) --name.px;
+    c.dl->PushClipRect(c.P(left,y-5),c.P(right,y+56),true);
+    Text(c, left, ly(Normal.nameY, Selected.nameY), label.c_str(), name);
+    c.dl->PopClipRect();
 
     Style line;
     line.px = Lerp(Normal.linePx, Selected.linePx * grow, t);
@@ -332,130 +339,48 @@ Hit PlayerRow(const Ctx& c, const mp::State& s, const mp::Player& p, float x, fl
     return hit;
 }
 
-// ---- song card: the jacket frame, title plate and difficulty ----
+using Controls = menu::ConnectionActions;
 
-void SongCard(const Ctx& c, const mp::State& s, const RoomView& view, float x, float y)
+// The game submits the common button animation before Present. Register
+// this frame's bounds and focus, then use the focus that was actually drawn
+// for the label. The first frame and standalone F8 use the same sprite set.
+bool ActionPlate(const Ctx& c, const menu::ConnectionLayout& layout, Controls& actions,
+    Controls::Slot slot, menu::Panel bounds, bool focused)
 {
-    const float jk = 400; // jacket size on screen (the sprites are 502)
-    float k = jk / 502;
-    Spr(c, set::SongSelect, "SONG_JK_SDW", x + 14, y + 14, k, Alpha(White, 0.8f));
-    // The song's own jacket once the game has loaded it for us, else the game's NOW PRINTING placeholder.
-    if (const sprites::Sprite* jacket = view.songPv >= 0 ? sprites::Jacket(view.songPv) : nullptr)
-        sprites::Draw(c.dl, *jacket, c.P(x, y), c.P(x + jk, y + jk));
-    else if (!Spr(c, set::SongSelect, "SONG_JK_DUMMY", x, y, k) && !Spr(c, set::Common, "SONG_JK_DUMMY", x, y, k))
-        c.dl->AddRectFilled(c.P(x, y), c.P(x + jk, y + jk), IM_COL32(120, 120, 120, 255));
-
-    // Title on the game's white menu plate, the difficulty chip on its right end.
-    float py = y + jk + 36;
-    if (!Spr(c, set::Common, "MENU_BASE", x - 140, py, 0.82f))
-        c.dl->AddRectFilled(c.P(x-140,py),c.P(x+570,py+80),White,8*c.s);
-    bool song = !view.songTitle.empty();
-    Style st;
-    st.px = song ? 40.0f : 32.0f;
-    st.color = song ? Ink : InkSoft;
-    const char* title = song ? view.songTitle.c_str() : view.songHint.c_str();
-    const float chipW = 184 * 0.9f, chipH = 52 * 0.9f, margin = (80 - chipH) / 2;
-    bool chip = song && view.songDifficulty >= 0;
-    float space = 705 - 50 - (chip ? chipW + margin * 2 : 30); // title room on the plate
-    while (st.px > 24 && TextW(st, title) > space)
-        st.px -= 1, st.spacing = st.px * sprites::TitleSpacingOfSize;
-    c.dl->PushClipRect(c.P(x - 140, py), c.P(x - 90 + space, py + 80), true);
-    Text(c, x - 90, py + (80 - st.px) / 2 - 3, title, st);
-    c.dl->PopClipRect();
-    if (chip) {
-        static const char* chips[] = { "LV_ESY", "LV_NML", "LV_HRD", "LV_EXT", "LV_EXEX" };
-        // Plate: 876x98 at 0.82 -> white area ends ~705 px in, middle at 40 px; chip 184x52 at 0.9.
-        Spr(c, set::SongSelect, chips[std::clamp(view.songDifficulty, 0, 4)], x - 140 + 705 - margin - chipW,
-            py + 40 - chipH / 2, 0.9f);
-    }
-    // A highlight has no difficulty yet: list the song's charts, each in its colour.
-    bool hasCharts = false;
-    for (float lv : view.charts)
-        hasCharts |= lv >= 0;
-    if (hasCharts || (view.songDifficulty < 0 && view.songBpm > 0)) {
-        static const char* short_[] = { "Easy", "Normal", "Hard", "Extreme", "Extra" };
-        struct Piece { std::string text; ImU32 color; bool selected; };
-        std::vector<Piece> pieces;
-        for (int i = 0; i < 5; i++) {
-            if (view.charts[i] < 0)
-                continue;
-            std::string t = short_[i];
-            if (view.charts[i] > 0) {
-                char lv[16];
-                snprintf(lv, sizeof(lv), " %.1f", view.charts[i]);
-                t += lv;
+    const auto [x,y,w,h] = bounds;
+    actions.plates[slot] = {x, y, w, focused, h};
+    const auto& drawn = layout.drawn.plates[slot];
+    const bool submitted = drawn.width == w && drawn.height == h && drawn.x == x && drawn.y == y;
+    const bool lobby = slot >= Controls::Invite;
+    const bool lit = submitted && !lobby ? drawn.focused : focused;
+    if (!submitted || lobby) {
+        // The lobby art is composited after the game draws the footer.
+        // Reapply its live button animation above that art. Before the first
+        // song, the common dialog set provides the same size pause buttons.
+        auto sprite = [&](const char* pause, const char* common) {
+            if (slot >= Controls::Rules) {
+                if (auto* sp = sprites::Find(set::Gameplay, pause)) return sp;
             }
-            // Only the selected chart keeps its colour; the others are grey (all coloured while the selection is unknown).
-            bool grey = view.selectedChart >= 0 && i != view.selectedChart;
-            pieces.push_back({ t, grey ? IM_COL32(150, 152, 160, 255) : DifficultyColor(i), i == view.selectedChart });
-        }
-        if (view.songBpm > 0)
-            pieces.push_back({ "BPM " + std::to_string(view.songBpm), White, false });
-        Style d;
-        d.font = Font::Bold;
-        d.px = 32;
-        d.outline = IM_COL32(0, 0, 0, 170);
-        d.outlineW = 2;
-        const float room = 705 - 60, gapW = 24;
-        auto total = [&]() {
-            float w = -gapW;
-            for (const Piece& p : pieces)
-                w += TextW(d, p.text.c_str()) + gapW;
-            return w;
+            return sprites::Find(set::Common, common);
         };
-        while (d.px > 20 && total() > room) // many charts with levels: shrink to fit the plate
-            d.px -= 1;
-        float cx = x - 90;
-        for (const Piece& p : pieces) {
-            float w = TextW(d, p.text.c_str());
-            if (p.selected) { // the chart the host has selected: a tinted tab behind it
-                c.dl->AddRectFilled(c.P(cx - 10, py + 98 - 4), c.P(cx + w + 10, py + 98 + d.px + 8),
-                    (p.color & 0x00FFFFFF) | 0x66000000, 8 * c.s);
-                c.dl->AddRect(c.P(cx - 10, py + 98 - 4), c.P(cx + w + 10, py + 98 + d.px + 8), p.color, 8 * c.s, 0, 2);
-            }
-            d.color = p.color;
-            Text(c, cx, py + 98, p.text.c_str(), d);
-            cx += w + gapW;
-        }
-        py += 44;
-    }
-    // Difficulty (in its colour), level and tempo under the plate (a picked song; a highlight has the chart row above).
-    if (view.songDifficulty >= 0 && !hasCharts) {
-        static const char* names[] = { "Easy", "Normal", "Hard", "Extreme", "Extra Extreme" };
-        std::string info;
-        if (view.songDifficulty >= 0 && view.songDifficulty < 5) {
-            info = names[view.songDifficulty];
-            if (view.songLevel > 0) {
-                char lv[24];
-                snprintf(lv, sizeof(lv), "  %.1f", view.songLevel);
-                info += lv;
+        auto* base = lit ? sprite("TOPMENU_BTN_ON", "MENU_BASE_SEL") : sprite("TOPMENU_BTN", "MENU_BASE");
+        if (base)
+            sprites::Draw(c.dl, *base, c.P(x,y), c.P(x+w,y+h));
+        else
+            c.dl->AddRectFilled(c.P(x,y), c.P(x+w,y+h), lit ? TealDark : White, 8*c.s);
+        if (lit) {
+            if (base && submitted && drawn.glow > 0)
+                sprites::DrawRecolored(c.dl, *base, c.P(x,y), c.P(x+w,y+h), White, White, 0, 1, Alpha(White,drawn.glow*.25f));
+            if (auto* cursor = sprite("TOPMENU_BTN_CURSOL", "MENU_BASE_CURSOL")) {
+                const auto& r = drawn.cursor;
+                if (submitted && r.w > 0 && r.h > 0)
+                    sprites::Draw(c.dl, *cursor, c.P(r.x,r.y), c.P(r.x+r.w,r.y+r.h), Alpha(White,drawn.cursorAlpha));
+                else
+                    sprites::Draw(c.dl, *cursor, c.P(x-5,y-2), c.P(x+w+5,y+h+2));
             }
         }
-        if (view.songBpm > 0)
-            info += std::string(info.empty() ? "" : "     ") + "BPM " + std::to_string(view.songBpm);
-        Style d;
-        d.font = Font::Bold;
-        d.px = 34;
-        d.color = view.songDifficulty >= 0 ? DifficultyColor(view.songDifficulty) : White;
-        d.outline = IM_COL32(0, 0, 0, 170);
-        d.outlineW = 2;
-        Text(c, x - 90, py + 98, info.c_str(), d);
-        py += 44; // the status line moves down
     }
-    if (!view.status.empty()) {
-        Style h;
-        h.font = Font::Thin;
-        h.px = 28;
-        h.spacing = 1;
-        h.color = view.statusTone == RoomView::Tone::Bad ? IM_COL32(255, 150, 150, 255)
-            : view.statusTone == RoomView::Tone::Good ? IM_COL32(170, 255, 235, 255) : White;
-        h.outline = IM_COL32(0, 0, 0, 150);
-        h.outlineW = 2;
-        while (h.px > 20 && TextW(h,view.status.c_str()) > 660) --h.px;
-        c.dl->PushClipRect(c.P(x-100,py+100),c.P(x+578,py+144),true);
-        Text(c, x - 90, py + 104, view.status.c_str(), h);
-        c.dl->PopClipRect();
-    }
+    return lit;
 }
 
 // The start button: cyan when it is the thing to press, with the game's cursor around it when hovered.
@@ -494,6 +419,34 @@ bool StartButton(const Ctx& c, float x, float y, const char* label, const char* 
 
 // ---- shared screen parts ----
 
+// The native lobby draws the mirrored art in the game's background pass,
+// before its translucent footer. Only draw it here for standalone screens
+// or if the game's common background layer wasn't available this frame.
+void DrawBackdrop(const Ctx& c, bool native, bool hasArt)
+{
+    auto* dl = c.dl;
+    const auto* vp = ImGui::GetMainViewport();
+    ImVec2 o = vp->Pos, e(o.x + vp->Size.x, o.y + vp->Size.y);
+    if (native) e.y = c.P(0,920).y;
+    if (!hasArt) {
+        dl->PushClipRect(o, e, true);
+        dl->AddRectFilled(o, e, IM_COL32(60, 190, 210, 255));
+        if (auto* bg = sprites::Find(set::Common, "LOADING_BG_01"))
+            sprites::Draw(dl, *bg, c.P(1920, 0), c.P(0, 1080));
+        dl->PopClipRect();
+    }
+    // Fade the readability wash out before the footer so the image
+    // stays continuous across the scrolling help and key prompt strips.
+    const float right = o.x + vp->Size.x * .62f;
+    const float fade = native ? c.P(0,760).y : e.y;
+    const ImU32 wash = IM_COL32(230,250,252,170), clear = IM_COL32(230,250,252,0);
+    dl->AddRectFilledMultiColor(o, {right,fade}, wash,clear,clear,wash);
+    if (native)
+        dl->AddRectFilledMultiColor({o.x,fade}, {right,e.y}, wash,clear,clear,clear);
+    if (!Spr(c, set::SongSelect, "HEADER", 0, 0))
+        dl->AddRectFilled(c.P(0, 0), c.P(1920, 120), IM_COL32(10, 52, 73, 218));
+}
+
 Ctx BeginScreen(const char* id, bool native = false)
 {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
@@ -509,17 +462,7 @@ Ctx BeginScreen(const char* id, bool native = false)
     float S = std::min(vp->Size.y / 1080.0f, vp->Size.x / 1920.0f);
     // Keep the 16:9 layout centred on wider screens.
     Ctx c{ dl, ImVec2(vp->Pos.x + (vp->Size.x - 1920 * S) / 2, vp->Pos.y + (vp->Size.y - 1080 * S) / 2), S };
-    if (native) return c; // the menu task is still animating the background and footer
-    ImVec2 o = vp->Pos, e(o.x + vp->Size.x, o.y + vp->Size.y);
-    // Background: the game's Miku loading art, mirrored so she stands on the right; a soft wash on the left keeps
-    // the content readable. Plain cyan until the common set has been seen loaded.
-    dl->AddRectFilled(o, e, IM_COL32(60, 190, 210, 255));
-    if (const sprites::Sprite* bg = sprites::Find(set::Common, "LOADING_BG_01"))
-        sprites::Draw(dl, *bg, c.P(1920, 0), c.P(0, 1080));
-    dl->AddRectFilledMultiColor(o, ImVec2(o.x + vp->Size.x * 0.62f, e.y), IM_COL32(230, 250, 252, 170),
-        IM_COL32(230, 250, 252, 0), IM_COL32(230, 250, 252, 0), IM_COL32(230, 250, 252, 170));
-    if (!Spr(c, set::SongSelect, "HEADER", 0, 0))
-        dl->AddRectFilled(c.P(0, 0), c.P(1920, 120), IM_COL32(10, 52, 73, 218));
+    if (!native) DrawBackdrop(c, false, false);
     return c;
 }
 
@@ -561,6 +504,135 @@ void MenuText(const Ctx& c, ImFont* font, float x, float y, const char* text, fl
     }
     if (outline) stroke(0, 0, 4, outline);
     draw(0,0,color);
+}
+
+// ---- song card: the jacket frame, title plate and difficulty ----
+void SongCard(const Ctx& c, RoomView& view)
+{
+    constexpr float center = 1466;
+    constexpr float y = 150;
+    const float jk = view.status.empty() ? 270.f : 224.f;
+    const float coverX = center - jk/2;
+    float k = jk / 502;
+    Spr(c, set::SongSelect, "SONG_JK_SDW", coverX + 10, y + 10, k, Alpha(White, 0.8f));
+    // The song's own jacket once the game has loaded it for us, else the game's NOW PRINTING placeholder.
+    if (const sprites::Sprite* jacket = view.songPv >= 0 ? sprites::Jacket(view.songPv) : nullptr)
+        sprites::Draw(c.dl, *jacket, c.P(coverX, y), c.P(coverX + jk, y + jk));
+    else if (!Spr(c, set::SongSelect, "SONG_JK_DUMMY", coverX, y, k) && !Spr(c, set::Common, "SONG_JK_DUMMY", coverX, y, k))
+        c.dl->AddRectFilled(c.P(coverX, y), c.P(coverX + jk, y + jk), IM_COL32(120, 120, 120, 255));
+
+    // Title on the game's white menu plate, the difficulty chip on its right end.
+    float py = y + jk + 16;
+    constexpr float left = center - 359;
+    ActionPlate(c, view.layout, view.actions, Controls::Song, {left,py,718,80}, false);
+    bool song = !view.songTitle.empty();
+    const char* title = song ? view.songTitle.c_str() : view.songHint.c_str();
+    const float chipW = 184 * 0.9f, chipH = 52 * 0.9f, margin = (80 - chipH) / 2;
+    bool chip = song && view.songDifficulty >= 0;
+    float space = 705 - 50 - (chip ? chipW + margin * 2 : 30); // title room on the plate
+    if (song) {
+        Style st{Font::Bold,40,Ink};
+        while (st.px > 24 && TextW(st,title) > space) --st.px;
+        c.dl->PushClipRect(c.P(left,py), c.P(left+50+space,py+80), true);
+        Text(c,left+50,py+(80-st.px)/2-3,title,st);
+        c.dl->PopClipRect();
+    } else {
+        MenuText(c, GetFonts().menuLabel, center, py+33, title, 40, Align::Center, MenuIdle);
+    }
+    if (chip) {
+        static const char* chips[] = { "LV_ESY", "LV_NML", "LV_HRD", "LV_EXT", "LV_EXEX" };
+        // Plate: 876x98 at 0.82 -> white area ends ~705 px in, middle at 40 px; chip 184x52 at 0.9.
+        Spr(c, set::SongSelect, chips[std::clamp(view.songDifficulty, 0, 4)], left + 705 - margin - chipW,
+            py + 40 - chipH / 2, 0.9f);
+    }
+    // A highlight has no difficulty yet: list the song's charts, each in its colour.
+    bool hasCharts = false;
+    for (float lv : view.charts)
+        hasCharts |= lv >= 0;
+    if (hasCharts || (view.songDifficulty < 0 && view.songBpm > 0)) {
+        static const char* short_[] = { "Easy", "Normal", "Hard", "Extreme", "Extra" };
+        struct Piece { std::string text; ImU32 color; bool selected; };
+        std::vector<Piece> pieces;
+        for (int i = 0; i < 5; i++) {
+            if (view.charts[i] < 0)
+                continue;
+            std::string t = short_[i];
+            if (view.charts[i] > 0) {
+                char lv[16];
+                snprintf(lv, sizeof(lv), " %.1f", view.charts[i]);
+                t += lv;
+            }
+            // Only the selected chart keeps its colour; the others are grey (all coloured while the selection is unknown).
+            bool grey = view.selectedChart >= 0 && i != view.selectedChart;
+            pieces.push_back({ t, grey ? IM_COL32(150, 152, 160, 255) : DifficultyColor(i), i == view.selectedChart });
+        }
+        if (view.songBpm > 0)
+            pieces.push_back({ "BPM " + std::to_string(view.songBpm), White, false });
+        Style d;
+        d.font = Font::Bold;
+        d.px = 32;
+        d.outline = IM_COL32(0, 0, 0, 170);
+        d.outlineW = 2;
+        const float room = 705 - 60, gapW = 24;
+        auto total = [&]() {
+            float w = -gapW;
+            for (const Piece& p : pieces)
+                w += TextW(d, p.text.c_str()) + gapW;
+            return w;
+        };
+        while (d.px > 20 && total() > room) // many charts with levels: shrink to fit the plate
+            d.px -= 1;
+        float cx = left + 50;
+        for (const Piece& p : pieces) {
+            float w = TextW(d, p.text.c_str());
+            if (p.selected) { // the chart the host has selected: a tinted tab behind it
+                c.dl->AddRectFilled(c.P(cx - 10, py + 98 - 4), c.P(cx + w + 10, py + 98 + d.px + 8),
+                    (p.color & 0x00FFFFFF) | 0x66000000, 8 * c.s);
+                c.dl->AddRect(c.P(cx - 10, py + 98 - 4), c.P(cx + w + 10, py + 98 + d.px + 8), p.color, 8 * c.s, 0, 2);
+            }
+            d.color = p.color;
+            Text(c, cx, py + 98, p.text.c_str(), d);
+            cx += w + gapW;
+        }
+        py += 44;
+    }
+    // Difficulty (in its colour), level and tempo under the plate (a picked song; a highlight has the chart row above).
+    if (view.songDifficulty >= 0 && !hasCharts) {
+        static const char* names[] = { "Easy", "Normal", "Hard", "Extreme", "Extra Extreme" };
+        std::string info;
+        if (view.songDifficulty >= 0 && view.songDifficulty < 5) {
+            info = names[view.songDifficulty];
+            if (view.songLevel > 0) {
+                char lv[24];
+                snprintf(lv, sizeof(lv), "  %.1f", view.songLevel);
+                info += lv;
+            }
+        }
+        if (view.songBpm > 0)
+            info += std::string(info.empty() ? "" : "     ") + "BPM " + std::to_string(view.songBpm);
+        Style d;
+        d.font = Font::Bold;
+        d.px = 34;
+        d.color = view.songDifficulty >= 0 ? DifficultyColor(view.songDifficulty) : White;
+        d.outline = IM_COL32(0, 0, 0, 170);
+        d.outlineW = 2;
+        Text(c, left + 50, py + 98, info.c_str(), d);
+        py += 44; // the status line moves down
+    }
+    if (!view.status.empty()) {
+        Style h;
+        h.font = Font::Thin;
+        h.px = 28;
+        h.spacing = 1;
+        h.color = view.statusTone == RoomView::Tone::Bad ? IM_COL32(255, 150, 150, 255)
+            : view.statusTone == RoomView::Tone::Good ? IM_COL32(170, 255, 235, 255) : White;
+        h.outline = IM_COL32(0, 0, 0, 150);
+        h.outlineW = 2;
+        while (h.px > 20 && TextW(h,view.status.c_str()) > 660) --h.px;
+        c.dl->PushClipRect(c.P(left+40,py+100),c.P(left+718,py+144),true);
+        Text(c, left + 50, py + 104, view.status.c_str(), h);
+        c.dl->PopClipRect();
+    }
 }
 
 void Footer(const Ctx& c, bool french, std::initializer_list<std::pair<const char*, const char*>> hints)
@@ -645,7 +717,7 @@ FieldResult Field(const Ctx& c, float x, float y, float w, const char* label, st
         if (secret) flags |= ImGuiInputTextFlags_Password;
         res.enter = ImGui::InputText("##field", buf, room, flags, CaretCallback);
         focused = ImGui::IsItemActive();
-        hot = ImGui::IsItemHovered() || ImGui::IsItemFocused();
+        hot = ImGui::IsItemHovered();
         res.edited = ImGui::IsItemDeactivatedAfterEdit();
         ImGui::PopStyleVar(2);
         ImGui::PopStyleColor(6);
@@ -653,8 +725,7 @@ FieldResult Field(const Ctx& c, float x, float y, float w, const char* label, st
         *value = buf;
     }
     float t = Ease(key, hot || focused);
-    bool locked = !value;
-    if (!Spr(c, set::Common, focused ? "MENU_BASE_SEL" : "MENU_BASE", x, y, k, locked ? IM_COL32(215, 215, 220, 255) : White))
+    if (!Spr(c, set::Common, focused ? "MENU_BASE_SEL" : "MENU_BASE", x, y, k, !value ? IM_COL32(215, 215, 220, 255) : White))
         c.dl->AddRectFilled(c.P(x,y),c.P(x+w,y+h),focused ? TealDark : IM_COL32(226,237,242,255),8*c.s);
     if (t > 0)
         Spr(c, set::Common, "MENU_BASE_CURSOL", x - 6 * k, y - 2 * k, k, Alpha(White, t * (focused ? 1.0f : 0.6f)));
@@ -669,19 +740,25 @@ FieldResult Field(const Ctx& c, float x, float y, float w, const char* label, st
     Style v;
     v.px = 32;
     v.spacing = 2;
-    v.color = focused ? White : text.empty() ? IM_COL32(160, 162, 168, 255) : Ink;
+    v.color = focused ? White : text.empty() ? MenuIdle : Ink;
     if (focused)
         v.outline = TealDark, v.outlineW = 2;
     const char* shown = text.empty() && !focused ? hint : text.c_str();
     float space = w - 48 * k - 150 - 70 * k; // up to the plate's slanted right end
     while (v.px > 22 && TextW(v, shown) > space)
         v.px -= 1, v.spacing = v.px / 16;
-    c.dl->PushClipRect(c.P(x, y), c.P(x + 48 * k + 150 + space, y + h), true);
-    Text(c, x + 48 * k + 150, y + (h - v.px) / 2 - 3, shown, v);
-    if (focused && std::fmod(ImGui::GetTime(), 1.0) < 0.55) { // caret
+    const float start = x + 48*k + 150;
+    float caret = 0;
+    if (focused) {
         std::string before = text.substr(0, std::min<size_t>(text.size(), (size_t)std::max(0, s_caret)));
-        float cx = x + 48 * k + 150 + (before.empty() ? 0 : TextW(v, before.c_str()) + v.spacing) + 2;
-        c.dl->AddRectFilled(c.P(cx, y + h * 0.28f), c.P(cx + 3, y + h * 0.72f), White);
+        caret = before.empty() ? 0 : TextW(v, before.c_str()) + v.spacing;
+    }
+    const float origin = start - std::max(0.f, caret + 6 - space);
+    c.dl->PushClipRect(c.P(start-3, y), c.P(start + space, y + h), true);
+    Text(c, origin, y + (h - v.px) / 2 - 3, shown, v);
+    if (focused && std::fmod(ImGui::GetTime(), 1.0) < 0.55) {
+        float cx = origin + caret + 2;
+        c.dl->AddRectFilled(c.P(cx, y + h * 0.28f), c.P(cx + 3, y + h * 0.72f), v.color);
     }
     c.dl->PopClipRect();
     return res;
@@ -826,50 +903,6 @@ void PlayerMenu(const Ctx& c, const mp::State& s, int& menuPlayer, RoomAction& a
         ImGui::EndPopup();
     } else {
         menuPlayer = -1;
-    }
-    ImGui::PopStyleVar();
-    ImGui::PopStyleColor(2);
-}
-
-// The room's settings menu: toggles on plate buttons, in a small popup like the player menu.
-void SettingsMenu(const Ctx& c, const RoomView& view, RoomAction& action)
-{
-    ImGui::PushStyleColor(ImGuiCol_PopupBg, 0);
-    ImGui::PushStyleColor(ImGuiCol_Border, 0);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-    if (ImGui::BeginPopup("##roomsettings")) {
-        ImVec2 at = ImGui::GetWindowPos();
-        Ctx m{ ImGui::GetWindowDrawList(), c.o, c.s };
-        float x = (at.x - c.o.x) / c.s, y = (at.y - c.o.y) / c.s;
-        struct Row { const char* label; RoomAction::Kind kind; };
-        std::vector<Row> rows;
-        if (view.french) {
-            if (view.host)
-                rows.push_back({ view.accuracyMode ? "Précision" : "Score", RoomAction::ToggleMode });
-            rows.push_back({ view.ownOutfits ? "Mes tenues" : "Tenues de l'hôte", RoomAction::ToggleOutfits });
-            rows.push_back({ view.showLeaderboard ? "Classement activé" : "Classement désactivé", RoomAction::ToggleLeaderboard });
-            rows.push_back({ view.showGaps ? "Écarts affichés" : "Écarts masqués", RoomAction::ToggleGaps });
-            rows.push_back({ view.browseSounds ? "Sons activés" : "Sons désactivés", RoomAction::ToggleBrowseSounds });
-        } else {
-            if (view.host) // only the host picks how the room ranks players
-                rows.push_back({ view.accuracyMode ? "Win by: accuracy" : "Win by: score", RoomAction::ToggleMode });
-            rows.push_back({ view.ownOutfits ? "Outfits: my own" : "Outfits: the host's", RoomAction::ToggleOutfits });
-            rows.push_back({ view.showLeaderboard ? "Live leaderboard: on" : "Live leaderboard: off", RoomAction::ToggleLeaderboard });
-            rows.push_back({ view.showGaps ? "Score gaps: on" : "Score gaps: off", RoomAction::ToggleGaps });
-            rows.push_back({ view.browseSounds ? "Browse sounds: on" : "Browse sounds: off", RoomAction::ToggleBrowseSounds });
-        }
-        const float w = 470, h = 22 + (float)rows.size() * 72 + 10;
-        m.dl->AddRectFilled(m.P(x, y), m.P(x + w, y + h), IM_COL32(20, 30, 50, 225), 12 * c.s);
-        float ry = y + 22;
-        int key = 210;
-        for (const Row& r : rows) {
-            if (SmallButton(m, x + 22, ry, r.label, key++))
-                action = { r.kind }; // the menu stays open: toggle several in a row
-            ry += 72;
-        }
-        ImGui::SetCursorScreenPos(m.P(x + w, y + h));
-        ImGui::Dummy(ImVec2(1, 1));
-        ImGui::EndPopup();
     }
     ImGui::PopStyleVar();
     ImGui::PopStyleColor(2);
@@ -1099,36 +1132,12 @@ static void EndConnection(const Ctx& c, int first, float opacity)
     ImGui::End();
 }
 
-using Controls = menu::ConnectionActions;
-
-// Keep the common plate at the same aspect ratio on every form. Stack
-// related actions so translated labels never change the cursor or hit box.
-static bool ConnectionButton(const Ctx& c, const menu::ConnectionLayout& layout, Controls& actions,
-    Controls::Slot slot, Card panel, float offset, const char* caption, bool enabled = true)
+static bool MenuButton(const Ctx& c, const menu::ConnectionLayout& layout, Controls& actions,
+    Controls::Slot slot, Card bounds, const char* caption, float size, bool enabled = true)
 {
-    constexpr float w = 780, h = 90;
-    const float x = panel.x + (panel.w - w) / 2, y = panel.y + offset;
-    const int key = 500 + slot;
-    if (!layout.native && (slot == Controls::Join || slot == Controls::Host))
-        return StartButton(c, x+(w-530)/2, y, caption, nullptr, enabled, key);
-    Hit hit = enabled ? HitTest(c, key, x, y, w, h) : Hit{};
-    actions.plates[slot] = {x, y, w, hit.hovered};
-    // AET submission precedes Present. Match the caption to the plate
-    // actually drawn this frame, including after a page change.
-    const auto& drawn = layout.drawn.plates[slot];
-    const bool submitted = drawn.width == w && drawn.x == x && drawn.y == y;
-    const bool lit = submitted ? drawn.focused : hit.hovered;
-    if (!submitted) {
-        if (auto* sp = sprites::Find(set::Common, lit ? "MENU_BASE_SEL" : "MENU_BASE"))
-            sprites::Draw(c.dl, *sp, c.P(x,y), c.P(x+w,y+h));
-        else
-            c.dl->AddRectFilled(c.P(x,y), c.P(x+w,y+h), lit ? TealDark : White, 8*c.s);
-        if (lit) {
-            if (auto* cursor = sprites::Find(set::Common, "MENU_BASE_CURSOL"))
-                sprites::Draw(c.dl, *cursor, c.P(x-5,y-2), c.P(x+w+5,y+h+2));
-        }
-    }
-    const float size = slot == Controls::Join || slot == Controls::Host || slot == Controls::Save ? 60.f : 54.f;
+    const auto [x,y,w,h] = bounds;
+    Hit hit = enabled ? HitTest(c, 500 + slot, x, y, w, h) : Hit{};
+    const bool lit = ActionPlate(c, layout, actions, slot, bounds, hit.hovered);
     // Keep a long room name inside the angled ends, including the bevel.
     std::string shortened;
     if (slot == Controls::Rejoin) {
@@ -1144,11 +1153,21 @@ static bool ConnectionButton(const Ctx& c, const menu::ConnectionLayout& layout,
         }
     }
     if (lit)
-        MenuText(c, GetFonts().menuLabel, x+w/2, y+37, caption, size, Align::Center, White,
+        MenuText(c, GetFonts().menuLabel, x+w/2, y+h*.41f, caption, size, Align::Center, White,
             IM_COL32(0,155,162,255), IM_COL32(8,92,99,255), IM_COL32(0,144,151,255));
     else
-        MenuText(c, GetFonts().menuLabel, x+w/2, y+37, caption, size, Align::Center, enabled ? MenuIdle : Alpha(MenuIdle, .65f));
+        MenuText(c, GetFonts().menuLabel, x+w/2, y+h*.41f, caption, size, Align::Center, enabled ? MenuIdle : Alpha(MenuIdle, .65f));
     return hit.clicked;
+}
+
+static bool ConnectionButton(const Ctx& c, const menu::ConnectionLayout& layout, Controls& actions,
+    Controls::Slot slot, Card panel, float offset, const char* caption, bool enabled = true)
+{
+    const float x = panel.x + (panel.w - 780) / 2, y = panel.y + offset;
+    if (!layout.native && (slot == Controls::Join || slot == Controls::Host))
+        return StartButton(c, x+125, y, caption, nullptr, enabled, 500 + slot);
+    const float size = slot == Controls::Join || slot == Controls::Host || slot == Controls::Save ? 60.f : 54.f;
+    return MenuButton(c, layout, actions, slot, {x,y,780,90}, caption, size, enabled);
 }
 
 bool DrawAddressSetup(bool french, std::string& url, std::string& token,
@@ -1232,173 +1251,256 @@ unsigned int DifficultyColor(int d)
     return IM_COL32(255, 255, 255, 255);
 }
 
-RoomAction DrawRoomScene(const mp::State& s, const RoomView& view)
+static void LobbySettings(const Ctx& c, RoomView& view, RoomAction& action)
 {
-    Ctx c = BeginScreen("##md_room");
-    ImDrawList* dl = c.dl;
-    RoomAction action;
-    const bool host = s.hostId == s.myId;
+    const bool fr = view.french;
+    const auto* vp = ImGui::GetMainViewport();
+    c.dl->AddRectFilled(vp->Pos, {vp->Pos.x+vp->Size.x, vp->Pos.y+vp->Size.y}, IM_COL32(0,0,0,165));
 
-    // ---- header: room name, player count, leave ----
-    {
-        Style st;
-        st.px = 44;
-        st.color = White;
-        std::string room = (view.french ? "Salon  " : "Room  ") + s.roomName;
-        Text(c, 60, 30, room.c_str(), st);
-        char count[32];
-        snprintf(count, sizeof(count), view.french ? "Joueurs  %d / 8" : "Players  %d / 8", (int)s.players.size());
-        st.font = Font::Thin;
-        st.px = 34;
-        float right = 1640;
-        if (!view.inviteUrl.empty()) {
-            const char* label = view.inviteCopied ? (view.french ? "Copié !" : "Copied!") : (view.french ? "Copier le lien" : "Copy invite");
-            Style b;
-            b.px = 28;
-            b.spacing = 1;
-            right -= TextW(b, label) + 90 + 20;
-            if (SmallButton(c, right + 20, 24, label, 306))
-                action = { RoomAction::CopyInvite };
-        }
-        float cw = TextW(st, count);
-        Text(c, right - 40 - cw, 36, count, st);
-        if (SmallButton(c, 1680, 24, view.french ? "Quitter" : "Leave", 301))
-            action = { RoomAction::Leave };
-    }
-
-    // ---- left: players, staggered like song select's list; scrolls with the wheel past ~5 rows ----
-    static int s_menuPlayer = -1;
-    {
-        const float top = 144, bottom = 796, step = 122, first = 150;
-        static float scroll = 0, target = 0;
-        float content = s.players.size() * step - (step - 114), viewHeight = bottom - first;
-        float maxScroll = std::max(0.0f, content - viewHeight);
-        ImVec2 m = ImGui::GetIO().MousePos;
-        bool overList = ImGui::IsWindowHovered() && m.y >= c.P(0, top).y && m.y < c.P(0, bottom).y && m.x < c.P(1120, 0).x;
-        if (overList && ImGui::GetIO().MouseWheel != 0)
-            target -= ImGui::GetIO().MouseWheel * step;
-        target = std::clamp(target, 0.0f, maxScroll);
-        scroll += (target - scroll) * std::min(1.0f, ImGui::GetIO().DeltaTime * 14);
-        dl->PushClipRect(c.P(0, top), c.P(1120, bottom), true);
-        float y = first - scroll;
-        for (const mp::Player& p : s.players) {
-            if (y > top - 130 && y < bottom) {
-                Hit hit = PlayerRow(c, s, p, 40 + (y - first) / step * 26.0f, y, overList, view.french);
-                if (hit.rightClicked && host && p.id != s.myId) {
-                    s_menuPlayer = p.id;
-                    ImGui::OpenPopup("##playermenu");
-                }
+    // The pause menu's five slots are 146 pixels apart. Guests don't
+    // have a win condition control, so centre the remaining four as a group.
+    const int count = view.host ? 5 : 4;
+    const float top = 540 - (count-1)*73.f - 52;
+    static int selected = 0, lastFrame = -1;
+    const bool opening = lastFrame != ImGui::GetFrameCount()-1;
+    lastFrame = ImGui::GetFrameCount();
+    if (opening || selected >= count) selected = 0;
+    const int previous = selected;
+    const auto& io = ImGui::GetIO();
+    auto repeat = [](ImGuiNavInput key) { return ImGui::IsNavInputTest(key, ImGuiInputReadMode_Repeat); };
+    if (!opening) {
+        if (ImGui::IsKeyPressed(VK_UP) || repeat(ImGuiNavInput_DpadUp) || repeat(ImGuiNavInput_LStickUp) || io.MouseWheel > 0)
+            selected = (selected+count-1)%count;
+        if (ImGui::IsKeyPressed(VK_DOWN) || repeat(ImGuiNavInput_DpadDown) || repeat(ImGuiNavInput_LStickDown) || io.MouseWheel < 0)
+            selected = (selected+1)%count;
+        if (io.MouseDelta.x || io.MouseDelta.y || ImGui::IsMouseClicked(0)) {
+            for (int i = 0; i < count; ++i) {
+                float y = top + 146*i;
+                if (ImGui::IsMouseHoveringRect(c.P(520,y), c.P(1400,y+104))) selected = i;
             }
-            y += step;
-        }
-        dl->PopClipRect();
-        // The game's slanted scrollbar: dark track, white thumb (a slice of the mask sprite).
-        const sprites::Sprite* track = sprites::Find(set::SongSelect, "SCRL_BASE");
-        const sprites::Sprite* thumb = sprites::Find(set::SongSelect, "SCRL_BAR_MASK");
-        if (maxScroll > 0 && track && thumb) {
-            float k = viewHeight / track->size.y, tx = 1000, ty = first;
-            sprites::Draw(dl, *track, c.P(tx, ty), c.P(tx + track->size.x * k, ty + viewHeight), Alpha(White, 0.8f));
-            float f0 = scroll / content, f1 = (scroll + viewHeight) / content;
-            sprites::Sprite part = *thumb;
-            part.uv0.y = thumb->uv0.y + (thumb->uv1.y - thumb->uv0.y) * f0;
-            part.uv1.y = thumb->uv0.y + (thumb->uv1.y - thumb->uv0.y) * f1;
-            float tw = thumb->size.x * k, ox = (track->size.x - thumb->size.x) * k / 2;
-            sprites::Draw(dl, part, c.P(tx + ox, ty + viewHeight * f0), c.P(tx + ox + tw, ty + viewHeight * f1));
         }
     }
-
-    // ---- right: the song, room options, then the big button ----
-    SongCard(c, s, view, 1290, 150);
-    {
-        float bx = 1160, by = 750;
-        if (host) {
-            if (SmallButton(c, bx, by, view.botRunning ? (view.french ? "Retirer le bot" : "Remove Miku Bot") : (view.french ? "Ajouter un bot" : "Add Miku Bot"), 302))
-                action = { RoomAction::ToggleBot };
-            bx += 330;
-        }
-        if (SmallButton(c, bx, by, view.french ? "Options" : "Settings", 303))
-            ImGui::OpenPopup("##roomsettings");
-
-        const mp::Player* me = nullptr;
-        for (const mp::Player& p : s.players)
-            if (p.id == s.myId)
-                me = &p;
-        bool ready = me && me->ready;
-        bool busy = s.roomState == "playing";
-        // The host starts a round by playing any song in song select: this button just gets the screen out of
-        // the way. Everyone else says they're ready.
-        if (host || view.mainMenu) {
-            if (StartButton(c, 1250, 830, view.mainMenu ? (view.french ? "Jeu de rythme" : "Rhythm Game") : (view.french ? "Choisir un titre" : "Pick a song"), nullptr, !busy, 304))
-                action = { RoomAction::PickSong };
-        } else if (StartButton(c, 1250, 830, ready ? (view.french ? "Annuler" : "Not ready") : (view.french ? "Prêt !" : "Ready!"), nullptr, !ready && !busy, 304)) {
-            action = { RoomAction::ToggleReady };
-        }
-    }
-
-    // ---- chat (bottom left, above the footer): the last lines, then the line being typed ----
-    {
-        dl->AddRectFilled(c.P(40, 812), c.P(1080, 988), IM_COL32(20, 30, 50, 150), 14 * c.s);
-        Style st;
-        st.font = Font::Thin;
-        st.px = 28;
-        st.spacing = 1;
-        st.color = White;
-        float ly = 988 - 16 - 28 - 34;
-        int shown = 0;
-        dl->PushClipRect(c.P(40, 812), c.P(1080, 988), true);
-        for (auto it = s.chat.rbegin(); it != s.chat.rend() && shown < 4; ++it, ++shown) {
-            std::string line = it->kind == mp::ChatLine::System ? "* " + it->text : it->name + ":  " + it->text;
-            st.color = it->kind == mp::ChatLine::System ? IM_COL32(170, 210, 230, 255)
-                : it->kind == mp::ChatLine::Error ? IM_COL32(255, 150, 150, 255) : White;
-            Text(c, 64, ly, line.c_str(), st);
-            ly -= 34;
-        }
-        dl->PopClipRect();
-        // T starts typing; Enter again sends (an empty line just stops typing).
-        static std::string s_chat;
-        static bool s_keepTyping = false; // a line was just sent: the box stays open for the next one
-        if (s_keepTyping || (!ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed('T', false)))
-            ImGui::SetKeyboardFocusHere();
-        s_keepTyping = false;
-        ImGui::SetCursorScreenPos(c.P(56, 988 - 50));
-        ImGui::PushID(305);
-        ImGui::PushStyleColor(ImGuiCol_FrameBg, 0);
-        ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, 0);
-        ImGui::PushStyleColor(ImGuiCol_FrameBgActive, 0);
-        ImGui::PushStyleColor(ImGuiCol_Text, 0);
-        ImGui::PushStyleColor(ImGuiCol_TextSelectedBg, 0);
-        ImGui::SetNextItemWidth(1000 * c.s);
-        char buf[256];
-        strncpy_s(buf, s_chat.c_str(), _TRUNCATE);
-        bool sent = ImGui::InputText("##chat", buf, 200, ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackAlways,
-            CaretCallback);
-        bool active = ImGui::IsItemActive();
-        ImGui::PopStyleColor(5);
+    view.optionMoved = selected != previous;
+    const bool accept = !opening && (ImGui::IsKeyPressed(VK_RETURN,false) ||
+        ImGui::IsNavInputTest(ImGuiNavInput_Activate,ImGuiInputReadMode_Pressed));
+    int row = 0;
+    auto toggle = [&](Controls::Slot slot, RoomAction::Kind kind, const char* text) {
+        const float y = top + 146*row;
+        bool lit = selected == row++;
+        ImGui::SetCursorScreenPos(c.P(520,y));
+        ImGui::PushID(slot);
+        if (ImGui::InvisibleButton("##option", {880*c.s,104*c.s}) || (lit && accept))
+            action = {kind};
         ImGui::PopID();
-        s_chat = buf;
-        Style in = st;
-        in.color = active ? White : IM_COL32(150, 165, 185, 255);
-        std::string line = active ? "> " + s_chat : s_chat.empty() ? (view.french ? "T pour discuter" : "Press T to chat") : "> " + s_chat;
-        Text(c, 64, 988 - 16 - 28, line.c_str(), in);
-        if (active && std::fmod(ImGui::GetTime(), 1.0) < 0.55) {
-            std::string before = "> " + s_chat.substr(0, std::min<size_t>(s_chat.size(), (size_t)std::max(0, s_caret)));
-            float cx = 64 + TextW(in, before.c_str()) + 3;
-            dl->AddRectFilled(c.P(cx, 988 - 16 - 28), c.P(cx + 2, 988 - 16), White);
-        }
-        if (sent) {
-            if (!s_chat.empty()) {
-                action = { RoomAction::Chat, -1, s_chat };
-                s_keepTyping = true;
-            }
-            s_chat.clear();
-        }
-    }
+        const Card bounds = lit ? Card{520,y,880,104} : Card{522,y+3,876,98};
+        ActionPlate(c,view.layout,view.actions,slot,bounds,lit);
+        auto* font = GetFonts().pauseLabel;
+        const ImU32 shade = lit ? IM_COL32(0,116,124,100) : IM_COL32(40,40,44,50);
+        MenuText(c,font,962,y+47,text,64,Align::Center,shade);
+        MenuText(c,font,960,y+44,text,64,Align::Center,lit ? White : MenuIdle);
+    };
+    if (view.host)
+        toggle(Controls::Rules, RoomAction::ToggleMode, view.accuracyMode
+            ? (fr ? "Précision" : "Win by accuracy") : (fr ? "Score" : "Win by score"));
+    toggle(Controls::Outfits, RoomAction::ToggleOutfits, view.ownOutfits
+        ? (fr ? "Mes tenues" : "My outfits") : (fr ? "Tenues de l'hôte" : "Host's outfits"));
+    toggle(Controls::Ranking, RoomAction::ToggleLeaderboard, view.showLeaderboard
+        ? (fr ? "Classement activé" : "Live leaderboard on") : (fr ? "Classement désactivé" : "Live leaderboard off"));
+    toggle(Controls::Gaps, RoomAction::ToggleGaps, view.showGaps
+        ? (fr ? "Écarts affichés" : "Score gaps shown") : (fr ? "Écarts masqués" : "Score gaps hidden"));
+    toggle(Controls::Sounds, RoomAction::ToggleBrowseSounds, view.browseSounds
+        ? (fr ? "Sons activés" : "Browse sounds on") : (fr ? "Sons désactivés" : "Browse sounds off"));
+}
 
-    PlayerMenu(c, s, s_menuPlayer, action, view.french);
-    SettingsMenu(c, view, action);
-    Footer(c, view.french, { { "Esc", view.french ? "Retour" : "Back" }, { "T", "Chat" },
-        { view.french ? "Clic droit" : "Right click", view.french ? "Joueur" : "Player menu" } });
-    ImGui::End();
+static void LobbyPlayers(const Ctx& c, const mp::State& s, RoomView& view, int& menuPlayer)
+{
+    // Leave five full rows above the chat, including cursor clearance.
+    const float scale = view.layout.native ? .9f : 1.f;
+    const float step = 122*scale, first = 150, top = 130, bottom = first+step*5+12;
+    Ctx list{c.dl, c.o, c.s*scale};
+    static float scroll = 0, target = 0;
+    if (ImGui::IsWindowAppearing()) scroll = target = 0;
+    constexpr int visible = 5;
+    const float height = bottom-first;
+    const float maxScroll = std::max(0,int(s.players.size())-visible) * step;
+    const float content = height + maxScroll;
+    const bool over = !view.options && ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(c.P(38,top), c.P(1022,bottom));
+    if (over && ImGui::GetIO().MouseWheel != 0) {
+        float wheel = ImGui::GetIO().MouseWheel;
+        target -= std::copysign(std::max(1.f,std::round(std::abs(wheel))), wheel)*step;
+    }
+    target = std::clamp(target,0.f,maxScroll);
+    scroll = std::min(maxScroll, Lerp(scroll,target,std::min(1.f,ImGui::GetIO().DeltaTime*14)));
+    c.dl->PushClipRect(c.P(0,top),c.P(1022,bottom),true);
+    float y = first-scroll;
+    for (const auto& p : s.players) {
+        // Include partial rows during motion, but leave the cursor margin
+        // clear once a complete set of five bars has settled.
+        if (y > first-step+1 && y < first+visible*step-1) {
+            float x = 48 + (y-first)/step*28;
+            Hit hit = PlayerRow(list,s,p,x/scale,y/scale,over,view.french);
+            if (hit.rightClicked && s.hostId == s.myId && p.id != s.myId) {
+                menuPlayer = p.id;
+                ImGui::OpenPopup("##playermenu");
+            }
+        }
+        y += step;
+    }
+    c.dl->PopClipRect();
+    const auto* track = sprites::Find(set::SongSelect,"SCRL_BASE");
+    const auto* thumb = sprites::Find(set::SongSelect,"SCRL_BAR_MASK");
+    if (maxScroll > 0 && track && thumb) {
+        const float k = height/track->size.y, x = 936;
+        sprites::Draw(c.dl,*track,c.P(x,first),c.P(x+track->size.x*k,bottom),Alpha(White,.8f));
+        const float f0 = scroll/content, f1 = (scroll+height)/content;
+        auto part = *thumb;
+        part.uv0.y = Lerp(thumb->uv0.y, thumb->uv1.y, f0);
+        part.uv1.y = Lerp(thumb->uv0.y, thumb->uv1.y, f1);
+        const float left = x+(track->size.x-thumb->size.x)*k/2;
+        sprites::Draw(c.dl,part,c.P(left,first+height*f0),c.P(left+thumb->size.x*k,first+height*f1));
+    }
+}
+
+static void LobbyChat(const Ctx& c, const mp::State& s, RoomView& view, RoomAction& action)
+{
+    auto* dl = c.dl;
+    const float bottom = view.layout.native ? 908.f : 988.f;
+    dl->AddRectFilled(c.P(40, bottom - 176), c.P(1080, bottom), IM_COL32(20, 30, 50, 150), 14 * c.s);
+    Style st;
+    st.font = Font::Thin;
+    st.px = 28;
+    st.spacing = 1;
+    st.color = White;
+    float ly = bottom - 16 - 28 - 34;
+    int shown = 0;
+    dl->PushClipRect(c.P(40, bottom - 176), c.P(1080, bottom), true);
+    for (auto it = s.chat.rbegin(); it != s.chat.rend() && shown < 4; ++it, ++shown) {
+        std::string line = it->kind == mp::ChatLine::System ? "* " + it->text : it->name + ":  " + it->text;
+        st.color = it->kind == mp::ChatLine::System ? IM_COL32(170, 210, 230, 255)
+            : it->kind == mp::ChatLine::Error ? IM_COL32(255, 150, 150, 255) : White;
+        Text(c, 64, ly, line.c_str(), st);
+        ly -= 34;
+    }
+    dl->PopClipRect();
+    // T starts typing; Enter again sends (an empty line just stops typing).
+    static std::string s_chat;
+    static bool s_keepTyping = false; // a line was just sent: the box stays open for the next one
+    if (!view.options && (s_keepTyping || (!ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed('T', false))))
+        ImGui::SetKeyboardFocusHere();
+    s_keepTyping = false;
+    ImGui::SetCursorScreenPos(c.P(56, bottom - 50));
+    ImGui::PushID(305);
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, 0);
+    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, 0);
+    ImGui::PushStyleColor(ImGuiCol_FrameBgActive, 0);
+    ImGui::PushStyleColor(ImGuiCol_Text, 0);
+    ImGui::PushStyleColor(ImGuiCol_TextSelectedBg, 0);
+    ImGui::SetNextItemWidth(1000 * c.s);
+    char buf[256];
+    strncpy_s(buf, s_chat.c_str(), _TRUNCATE);
+    bool sent = ImGui::InputText("##chat", buf, 200, ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackAlways,
+        CaretCallback);
+    bool active = ImGui::IsItemActive();
+    ImGui::PopStyleColor(5);
+    ImGui::PopID();
+    s_chat = buf;
+    Style in = st;
+    in.color = active ? White : IM_COL32(150, 165, 185, 255);
+    std::string line = active ? "> " + s_chat : s_chat.empty() ? (view.french ? "T pour discuter" : "Press T to chat") : "> " + s_chat;
+    float caret = 0;
+    if (active) {
+        std::string before = "> " + s_chat.substr(0, std::min<size_t>(s_chat.size(), (size_t)std::max(0, s_caret)));
+        caret = TextW(in, before.c_str()) + 3;
+    }
+    const float origin = 64 - std::max(0.f, caret - 984);
+    dl->PushClipRect(c.P(60, bottom - 50), c.P(1056, bottom), true);
+    Text(c, origin, bottom - 44, line.c_str(), in);
+    if (active && std::fmod(ImGui::GetTime(), 1.0) < 0.55)
+        dl->AddRectFilled(c.P(origin + caret, bottom - 44), c.P(origin + caret + 2, bottom - 16), White);
+    dl->PopClipRect();
+    if (sent) {
+        if (!s_chat.empty()) {
+            action = { RoomAction::Chat, -1, s_chat };
+            s_keepTyping = true;
+        }
+        s_chat.clear();
+    }
+}
+
+RoomAction DrawRoomScene(const mp::State& s, RoomView& view)
+{
+    view.actions = {};
+    RoomAction action;
+    const bool fr = view.french, host = s.hostId == s.myId;
+    if (view.layout.native) DrawPageTitle(fr ? "Salon" : "Lobby");
+    if (view.layout.opacity <= 0) return action;
+    Ctx c = BeginScreen("##md_room",view.layout.native);
+    if (view.layout.native) DrawBackdrop(c, true, view.layout.lobbyBackdrop);
+    int first = c.dl->VtxBuffer.Size;
+    ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha, 1.f);
+    ImGui::BeginDisabled(view.options);
+    auto button = [&](Controls::Slot slot, Card bounds, const char* caption, float size) {
+        return MenuButton(c, view.layout, view.actions, slot, bounds, caption, size, !view.options);
+    };
+
+    Style st;
+    st.px = 44;
+    st.color = White;
+    std::string room = (fr ? "Salon  " : "Room  ") + s.roomName;
+    char count[40];
+    snprintf(count,sizeof(count),fr ? "Joueurs  %d / 8" : "Players  %d / 8",(int)s.players.size());
+    Style counter;
+    counter.font = Font::Thin;
+    counter.px = 34;
+    counter.color = White;
+    float countX = (view.inviteUrl.empty() ? 1477 : 1050) - 40 - TextW(counter,count);
+    while (st.px > 28 && TextW(st,room.c_str()) > countX-96) --st.px;
+    c.dl->PushClipRect(c.P(42,8),c.P(countX-24,104),true);
+    Text(c,60,52-st.px/2,room.c_str(),st);
+    c.dl->PopClipRect();
+    Text(c,countX,36,count,counter);
+    if (!view.inviteUrl.empty()) {
+        const char* label = view.inviteCopied ? (fr ? "Copié !" : "Copied!") : (fr ? "Copier le lien" : "Copy invite");
+        if (button(Controls::Invite,{1050,24,405,60},label,39))
+            action = {RoomAction::CopyInvite};
+    }
+    if (button(Controls::Leave,{1477,24,405,60},fr ? "Quitter" : "Leave",39))
+        action = {RoomAction::Leave};
+
+    static int menuPlayer = -1;
+    LobbyPlayers(c,s,view,menuPlayer);
+    SongCard(c,view);
+    if (host) {
+        const char* bot = view.botRunning ? (fr ? "Retirer le bot" : "Remove Miku Bot") : (fr ? "Ajouter un bot" : "Add Miku Bot");
+        if (button(Controls::Bot,{1107,581,718,82},bot,50))
+            action = {RoomAction::ToggleBot};
+    }
+    static int optionsFrame = -1;
+    if (view.options) optionsFrame = ImGui::GetFrameCount();
+    else if (optionsFrame == ImGui::GetFrameCount()-1) ImGui::SetKeyboardFocusHere();
+    if (button(Controls::Settings,{1107,677,718,82},fr ? "Options" : "Settings",50))
+        action = {RoomAction::Options};
+    const mp::Player* me = nullptr;
+    for (const auto& p : s.players)
+        if (p.id == s.myId) me = &p;
+    bool ready = me && me->ready;
+    const char* play = view.mainMenu ? (fr ? "Jeu de rythme" : "Rhythm Game")
+        : host ? (fr ? "Choisir un titre" : "Pick a song")
+        : ready ? (fr ? "Annuler" : "Not ready") : (fr ? "Prêt !" : "Ready!");
+    if (button(Controls::Play,{1107,773,718,82},play,56))
+        action = {host || view.mainMenu ? RoomAction::PickSong : RoomAction::ToggleReady};
+    if (!view.options) ImGui::SetItemDefaultFocus();
+    LobbyChat(c,s,view,action);
+    if (!view.options) PlayerMenu(c,s,menuPlayer,action,fr);
+    ImGui::EndDisabled();
+    ImGui::PopStyleVar();
+    if (!view.layout.native)
+        Footer(c, fr, {{"Esc",fr ? "Retour" : "Back"},{"T","Chat"},{fr ? "Clic droit" : "Right click",fr ? "Joueur" : "Player menu"}});
+    if (view.options) {
+        action = {};
+        LobbySettings(c,view,action);
+    }
+    EndConnection(c, first, view.layout.opacity);
     return action;
 }
 

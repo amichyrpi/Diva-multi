@@ -521,7 +521,7 @@ bool ChoosingMode() { return s_modes && !s_classic; }
 bool TakeSongSelectRequest() { return std::exchange(s_songSelectRequested, false); }
 static bool s_fullScreen = false; // the last DrawLobby drew a full-screen screen
 static int s_screenFrame = -1;    // ImGui frame it was last drawn in
-static bool s_addressSetup = false;
+static bool s_addressSetup = false, s_roomOptions = false;
 
 menu::ConnectionPage CurrentConnectionPage()
 {
@@ -529,14 +529,14 @@ menu::ConnectionPage CurrentConnectionPage()
     if (s_classic || s_modes) return Page::None;
     if (s_addressSetup) return Page::Address;
     const auto& s = mp::Get();
-    if (s.inRoom) return Page::None;
+    if (s.inRoom) return s_roomOptions ? Page::LobbyOptions : Page::Lobby;
     if (s.conn == mp::Conn::Online) return Page::Rooms;
     return s_local ? Page::Local : Page::Online;
 }
 
 void OpenMultiplayer()
 {
-    s_classic = s_addressSetup = false;
+    s_classic = s_addressSetup = s_roomOptions = false;
     s_modes = mp::Get().conn == mp::Conn::Offline && !mp::Get().reconnecting && !host::IsActive();
     s_notice.clear();
 }
@@ -616,7 +616,7 @@ static void DrawScreens(bool* open)
     Config& cfg = GetConfig();
     WantEscape();
     auto pressed = [](ImGuiNavInput key) { return ImGui::IsNavInputTest(key, ImGuiInputReadMode_Pressed); };
-    bool back = EscapePressed() || menu::Tapped(9) || pressed(ImGuiNavInput_Cancel) || (ImGui::IsMouseClicked(1) && !s.inRoom);
+    bool back = EscapePressed() || menu::Tapped(9) || pressed(ImGuiNavInput_Cancel) || (ImGui::IsMouseClicked(1) && (!s.inRoom || s_roomOptions));
     bool fr = steam::French();
     if (s_modes) {
         int before = s_choice;
@@ -667,9 +667,10 @@ static void DrawScreens(bool* open)
     // and footer are already submitted, including on the Back input frame.
     bool cancel = back && !ImGui::GetIO().WantTextInput && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
     if (cancel) launch::PlayGameSound("se_ft_sys_cansel_01");
+    const auto layout = menu::GetConnectionLayout(CurrentConnectionPage());
     if (s_addressSetup) {
         menu::ConnectionActions actions;
-        bool save = DrawAddressSetup(fr, s_tunnelUrl, s_tunnelToken, menu::GetConnectionLayout(), actions);
+        bool save = DrawAddressSetup(fr, s_tunnelUrl, s_tunnelToken, layout, actions);
         menu::SetConnectionActions(actions);
         if (cancel) {
             s_addressSetup = false;
@@ -682,16 +683,12 @@ static void DrawScreens(bool* open)
         return;
     }
     if (s.inRoom) {
-        if (cancel) {
-            *open = false;
-            return;
-        }
         RoomView view;
+        view.layout = layout;
+        view.options = s_roomOptions;
         view.french = fr;
         view.mainMenu = menu::Active();
-        view.status = view.mainMenu
-            ? (fr ? "Validez Jeu de rythme pour accéder aux chansons." : "Select Rhythm Game to go to song select.")
-            : RoomStatus(s, view.statusTone);
+        if (!view.mainMenu) view.status = RoomStatus(s, view.statusTone);
         view.botRunning = host::BotRunning();
         view.ownOutfits = cfg.ownOutfits;
         view.showLeaderboard = cfg.showLeaderboard;
@@ -727,9 +724,20 @@ static void DrawScreens(bool* open)
             view.inviteUrl = hs.publicUrl;
         view.inviteCopied = GetTickCount() - s_inviteCopiedAt < 1500;
         RoomAction a = DrawRoomScene(s, view);
+        menu::SetConnectionActions(view.actions);
+        if (cancel) {
+            if (s_roomOptions) s_roomOptions = false;
+            else *open = false;
+            return;
+        }
         if (a.kind != RoomAction::None && a.kind != RoomAction::Chat)
             launch::PlayGameSound("se_ft_sys_enter_01");
+        else if (view.optionMoved)
+            launch::PlayGameSound("se_ft_sys_select_01");
         switch (a.kind) {
+        case RoomAction::Options:
+            s_roomOptions = !s_roomOptions;
+            break;
         case RoomAction::ToggleReady:
             if (const mp::Player* me = mp::Me())
                 mp::SetReady(!me->ready);
@@ -788,9 +796,10 @@ static void DrawScreens(bool* open)
         return;
     }
 
+    s_roomOptions = false;
     static DWORD s_copiedAt = 0;
     ConnectView v;
-    v.layout = menu::GetConnectionLayout();
+    v.layout = layout;
     v.name = &cfg.name;
     v.local = s_local;
     v.french = fr;

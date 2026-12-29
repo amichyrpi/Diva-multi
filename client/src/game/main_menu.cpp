@@ -142,12 +142,16 @@ struct CommonLayer {
     }
 };
 CommonLayer joinWindow{"cmn_win_g"}, hostWindow{"cmn_win_y"}, actionButton{"cmn_menu_yes"};
+CommonLayer lobbyBackground{"loading_bg"};
+bool lobbyBackdropDrawn;
 ConnectionActions requestedActions, drawnActions;
 float windowOpacity;
 ULONGLONG windowSince;
 
 void CloseWindows()
 {
+    lobbyBackground.Close();
+    lobbyBackdropDrawn = false;
     actionButton.Close();
     requestedActions = drawnActions = {};
     joinWindow.Close();
@@ -161,9 +165,20 @@ void TickWindows(ULONGLONG now)
         CloseWindows();
         return;
     }
+    // Background effects are priority 5. The native help, footer back
+    // and title are 7, 11 and 15. Keep the lobby art beneath all three.
+    if (IsLobby(connection)) {
+        if (joinWindow.id || hostWindow.id) CloseWindows();
+        windowOpacity = 1;
+        if (!actionButton.id) {
+            if (actionButton.Open(11, 3)) lobbyBackground.Open(6, 3);
+            else windowsReady = false;
+        }
+        return;
+    }
     const bool single = connection == ConnectionPage::Address;
     const bool wasSingle = !joinWindow.id;
-    if (hostWindow.id && single != wasSingle) CloseWindows();
+    if ((!hostWindow.id && actionButton.id) || (hostWindow.id && single != wasSingle)) CloseWindows();
     if (!hostWindow.id) {
         windowSince = now;
         // Windows play the game's entrance followed by its idle loop.
@@ -256,6 +271,7 @@ struct Label {
     Row::Occlusion* answer;
     const Panel* panel;
     const ActionPlate* action;
+    ActionPlate* sample;
 };
 thread_local Label label;
 
@@ -263,6 +279,17 @@ void VideoHook(void* aet, const float* matrix, void* layer, float frame, float o
 {
     if (label.aet == aet && layer) {
         const char* name = field<const char*>(layer, 0);
+        if (aet == lobbyBackground.actor) {
+            if (!name || strcmp(name, "nswgam_cmn_loading_bg_01.pic")) return;
+            // Mirror the same full-size sprite as the standalone lobby.
+            // Only the private layer's draw matrix changes.
+            alignas(16) float m[16];
+            memcpy(m, matrix, sizeof(m));
+            m[0] = -m[0];
+            m[3] = 1920.f - m[3];
+            lobbyBackdropDrawn = true;
+            return drawVideo(aet, m, layer, frame, opacity);
+        }
         if (label.action || label.panel) {
             // Transform only this actor's video submissions. Each stock
             // dialog also has a viewport dimmer and each stock action a
@@ -272,7 +299,7 @@ void VideoHook(void* aet, const float* matrix, void* layer, float frame, float o
                 if (!name || !strstr(name, "nswgam_cmn_menu_base")) return;
                 const auto& p = *label.action;
                 from = {-440,-52,880,104};
-                to = {p.x,p.y,p.width,90};
+                to = {p.x,p.y,p.width,p.height};
                 opacity *= windowOpacity;
                 label.opacity = std::max(label.opacity, opacity);
             } else {
@@ -291,6 +318,17 @@ void VideoHook(void* aet, const float* matrix, void* layer, float frame, float o
             m[5] *= sy;
             m[3] = to.x + (matrix[3] - from.x) * sx;
             m[7] = to.y + (matrix[7] - from.y) * sy;
+            if (label.sample) {
+                // Present draws the lobby art after AET submission. Retain the
+                // authored cursor movement and pulse for that same frame.
+                if (strstr(name, "_cursol")) {
+                    label.sample->cursor = {m[3], m[7], 888*m[0], 102*m[5]};
+                    label.sample->cursorAlpha = opacity;
+                } else if (strstr(name, "_sel") && opacity < 1.f) {
+                    label.sample->glow = opacity;
+                }
+                return;
+            }
             return drawVideo(aet, m, layer, frame, opacity);
         }
         if (backLegend.id && name && !label.slot && page == Page::Ready && HasFooter()) {
@@ -437,15 +475,28 @@ void DrawAction(void* aet, const ActionPlate& plate, ActionPlate& drawn)
     // The authored inactive segment precedes the 30..89 focus loop.
     if (!plate.focused) frame = 12.f;
     Label previous = label;
-    label = {aet, nullptr, 0, nullptr, nullptr, &plate};
+    ActionPlate sample = plate;
+    label = {aet, nullptr, 0, nullptr, nullptr, &plate, IsLobby(connection) ? &sample : nullptr};
     drawAet(aet);
-    if (label.opacity > 0) drawn = plate;
+    if (label.opacity > 0) drawn = sample;
     label = previous;
     frame = saved;
 }
 
 void AetHook(void* aet)
 {
+    if (aet == lobbyBackground.actor && lobbyBackground.Valid()) {
+        if (IsLobby(connection) && Active()) {
+            // loading_bg is a five-image sequence. The first ten frames
+            // contain the lobby image. Never advance to the other four.
+            auto& frame = field<float>(aet, 0x8C);
+            const float saved = frame;
+            frame = 0.f;
+            DrawFiltered(aet, nullptr);
+            frame = saved;
+        }
+        return;
+    }
     if (aet == actionButton.actor && actionButton.Valid()) {
         if (connection != ConnectionPage::None && Active()) {
             for (int i = 0; i < ConnectionActions::Count; ++i)
@@ -458,6 +509,7 @@ void AetHook(void* aet)
         const bool join = aet == joinWindow.actor;
         if ((join ? joinWindow : hostWindow).Valid()) {
             if (connection == ConnectionPage::None || !Active()) return;
+            if (IsLobby(connection)) return;
             const Panel& bounds = connection == ConnectionPage::Address ? AddressPanel : join ? JoinPanel : HostPanel;
             return DrawFiltered(aet, nullptr, nullptr, &bounds);
         }
@@ -604,6 +656,13 @@ void HelpHook(void* footer, unsigned char index)
             case ConnectionPage::Address:
                 return DrawMultiplayerHelp(footer, fr ? "Saisissez votre adresse permanente et le jeton du tunnel."
                     : "Enter your permanent address and tunnel token.");
+            case ConnectionPage::Lobby:
+                return DrawMultiplayerHelp(footer, fr
+                    ? "Sélectionnez Jeu de rythme pour accéder aux chansons. Appuyez sur T pour discuter. L'hôte peut faire un clic droit sur un joueur."
+                    : "Select Rhythm Game to browse songs. Press T to chat. Hosts can right-click a player for more options.");
+            case ConnectionPage::LobbyOptions:
+                return DrawMultiplayerHelp(footer, fr ? "Modifiez les options du salon. Retour pour revenir au salon."
+                    : "Change the lobby settings. Press Back to return to the lobby.");
             case ConnectionPage::None: break;
             }
             DrawMultiplayerHelp(footer, choice == 0
@@ -899,12 +958,17 @@ void SetConnectionActions(const ConnectionActions& actions)
 {
     requestedActions = actions;
     drawnActions = {};
+    lobbyBackdropDrawn = false;
 }
-ConnectionLayout GetConnectionLayout()
+ConnectionLayout GetConnectionLayout(ConnectionPage requested)
 {
     if (!Active() || (page == Page::Ready && !scene)) return {};
     if (page != Page::Ready || connection == ConnectionPage::None) return {false, 0};
-    return {true, windowsReady ? windowOpacity : 1.f, windowsReady, drawnActions};
+    // A server reply can arrive after this frame's AETs were submitted.
+    // Wait for the next controller tick before using the new panel bounds.
+    if (IsLobby(requested) != IsLobby(connection)) return {true, 0};
+    return {true, windowsReady ? windowOpacity : 1.f, windowsReady && !IsLobby(connection), drawnActions,
+        IsLobby(connection) && lobbyBackdropDrawn};
 }
 void SetModal(bool open, int mode, ConnectionPage requested)
 {

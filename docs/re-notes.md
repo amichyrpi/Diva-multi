@@ -219,19 +219,33 @@ to the PC renderer at 0x14060A1B0. The game still draws the original
 keycaps, bindings and text. Customization supplies KEYTXT_P_01 (Back) in place of
 KEYTXT_P_21 (Quit) for the duration of a draw. The same legend substitution
 applies to pad AETs. Release the requested sprite set on page exit.
-Local, Online, Rooms and the permanent address form keep this same footer.
+Local, Online, Rooms, the permanent address form and the lobby keep this same footer.
 The controller creates private common AETs in set 0x521. The two windows
 (cmn_win_g and cmn_win_y) play their entrance and idle loop. The address
 form uses only the gold window. Map their authored bounds (231,118,
 1462×852) to the form panels and skip the full-screen dimmers. The same
 cmn_menu_yes actor supplies the plate and cursor for the connection and
 address actions without its Yes text. Each action has its own slot. The
-780×90 buttons stack in the two columns to preserve their proportions. Present supplies the next frame's focus and draws the labels
-and editable fields. Close all three handles on leaving the connection
-pages. If the common set is unavailable, the sprite cards can still use
+780×90 buttons stack in the two columns to preserve their proportions.
+Present supplies the next frame's focus and draws the labels and editable
+text. Close all three handles on leaving the multiplayer pages. If the common set is unavailable, the sprite cards can still use
 the native footer. The UI preview modes native-connect, native-host and
 native-address check the untouched footer and window margins against
 solid backgrounds. They do not execute the game animations.
+
+In the lobby, release both connection windows and keep the common button
+actor. A private loading_bg actor at priority 6 draws the first image
+mirrored across the full viewport. It sits above the moving background
+(priority 5) and below help_text, footer_back and nsw_menu_fotter (7, 11
+and 15). Present adds the header and chat. Only use the clipped sprite
+fallback when the native image was unavailable.
+The button hook supplies the animated cursor transform and pulse so the
+same plates can be drawn above the lobby art. Options dims that complete
+scene, disables its controls and centres the settings with the pause menu's
+146 px row spacing. Use the TOPMENU_BTN sprites from gameplay set 2975
+when loaded, falling back to the same-sized common menu plates.
+The native-room and native-guest previews exercise chat, controls, focus,
+modal input and footer clearance. Room and room-guest cover standalone F8.
 
 The saved song is at +4 in the selection record returned by 0x1401D6520.
 Song select reads it at 0x1406ED58F. The page stops stream 0 before

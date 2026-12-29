@@ -16,6 +16,7 @@ struct Fonts {
     ImFont* cardName = nullptr;  // leaderboard player names
     ImFont* cardSmall = nullptr; // leaderboard score / combo line
     ImFont* menuFooter = nullptr;
+    ImFont* pauseLabel = nullptr;
     ImFont* menuLabel = nullptr; // static menu labels, baked at display resolution
     ImFont* sceneTitle = nullptr;  // room scene (room_scene.h): rounded heavy font like the game's menus
     ImFont* sceneButton = nullptr;

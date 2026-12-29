@@ -17,6 +17,9 @@ void LoadMenuFonts(Fonts& fonts, float screenHeight);
 
 // What the room screen shows besides mp::State.
 struct RoomView {
+    menu::ConnectionLayout layout;
+    menu::ConnectionActions actions;
+    bool options = false, optionMoved = false;
     bool french = false, mainMenu = false;
     std::string status; // the round's state in a line (who's missing the song, waiting for N players...)
     enum class Tone { Normal, Good, Bad } statusTone = Tone::Normal;
@@ -46,7 +49,7 @@ unsigned int DifficultyColor(int difficulty);
 
 struct RoomAction {
     enum Kind { None, ToggleReady, PickSong, Leave, GiveHost, Kick, Chat, ToggleBot, ToggleOutfits, ToggleLeaderboard, ToggleGaps, ToggleBrowseSounds, ToggleMode,
-        CopyInvite } kind = None;
+        CopyInvite, Options } kind = None;
     int player = -1;  // GiveHost, Kick
     std::string text; // Chat
 };
@@ -66,7 +69,7 @@ ModeAction DrawModeChoice(bool french, int& selection, bool move, bool accept, b
 bool DrawAddressSetup(bool french, std::string& url, std::string& token,
     const menu::ConnectionLayout& layout, menu::ConnectionActions& actions);
 bool DrawRoundResults(const mp::State& state, bool french);
-RoomAction DrawRoomScene(const mp::State& s, const RoomView& view);
+RoomAction DrawRoomScene(const mp::State& s, RoomView& view);
 
 // What the connect screen shows and edits besides mp::State. `name` and `server` are edited in place.
 struct ConnectView {

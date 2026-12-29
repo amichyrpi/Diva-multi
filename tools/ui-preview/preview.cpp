@@ -1,7 +1,7 @@
 // Renders the in-game leaderboard offscreen (D3D11 WARP) over a game screenshot and saves PNGs,
 // so the overlay's look can be checked without launching the game.
 //
-//   ui-preview.exe <background.png> <avatars dir> <out dir> [room|test|menu|modes|fade|footer|lan|results|address|native-connect|native-host|native-address] [sprite pack dir]
+//   ui-preview.exe <background.png> <avatars dir> <out dir> [room|room-guest|native-room|native-guest|test|menu|modes|fade|footer|lan|results|address|native-connect|native-host|native-address] [sprite pack dir]
 //
 // The sprite pack (the game's decoded UI sheets + font tables) is made locally by a research script and never
 // committed or shipped; without it, game sprites and the game font are simply missing from the render.
@@ -149,8 +149,10 @@ int main(int argc, char** argv)
     }
     g_avatarDir = argv[2];
     const std::string mode = argc > 4 ? argv[4] : "";
-    const bool roomMode = mode == "room", testMode = mode == "test";
-    const bool native = mode == "native-connect" || mode == "native-host" || mode == "native-address";
+    const bool nativeRoom = mode == "native-room" || mode == "native-guest";
+    const bool guest = mode == "native-guest" || mode == "room-guest";
+    const bool roomMode = nativeRoom || mode == "room" || guest, testMode = mode == "test";
+    const bool native = nativeRoom || mode == "native-connect" || mode == "native-host" || mode == "native-address";
     const bool hosting = mode == "connect2" || mode == "native-host";
     const bool connectMode = mode == "lan" || mode == "connect" || hosting || mode == "native-connect";
     std::string outDir = argv[3];
@@ -190,6 +192,7 @@ int main(int argc, char** argv)
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
+    io.KeyMap[ImGuiKey_Enter] = VK_RETURN;
     io.DisplaySize = ImVec2((float)bgW, (float)bgH);
     float h = (float)bgH;
     g_fonts.regular = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 15.0f * h / 720.0f);
@@ -223,14 +226,50 @@ int main(int argc, char** argv)
         fprintf(stderr, "can't load the sprite pack in %s\n", argv[5]);
 
     // Frame 0..59 settled, then swap; capture settled (frame 59) and ~0.15 s into the swap (frame 69).
-    for (int frame = 0; frame < 70; frame++) {
+    for (int frame = 0; frame < (roomMode ? 81 : 70); frame++) {
         io.DeltaTime = 1.0f / 60.0f;
         // Room: the mouse rests on the second player (hover look), then on the start button.
         float k = (float)bgH / 1080.0f, ox = (bgW - 1920 * k) / 2;
         // Second capture: Settings clicked (its menu open).
         io.MousePos = frame < 60 ? ImVec2(ox + 400 * k, 330 * k) : ImVec2(ox + 1580 * k, 780 * k);
         if (mode == "menu" && frame >= 60) io.MousePos = ImVec2(ox + 554*k, 586*k);
-        io.MouseDown[0] = roomMode && frame == 61;
+        io.MouseDown[0] = false;
+        if (roomMode) {
+            // Validate typing, invite, leave, bot, song and the pause-style options.
+            io.KeysDown['T'] = frame == 3 || frame == 63;
+            if (frame == 8) io.AddInputCharactersUTF8(std::string(180,'a').c_str());
+            io.KeysDown[VK_RETURN] = frame == 12;
+            auto click = [&](int down, int x, int y) {
+                if (frame == down || frame == down+1) {
+                    io.MousePos = ImVec2(ox+x*k,y*k);
+                    io.MouseDown[0] = frame == down;
+                }
+            };
+            click(16,1230,54);
+            click(23,1600,54);
+            click(30,1450,620);
+            click(37,1450,812);
+            if (nativeRoom) {
+                // Leave the pointer on Play and use the D-pad to select
+                // Options, then move the mouse to the first setting.
+                io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
+                io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
+                if (frame >= 39 && frame < 65) io.MousePos = ImVec2(ox+1450*k,812*k);
+                if (frame == 49) io.NavInputs[ImGuiNavInput_DpadUp] = 1;
+                if (frame == 61) io.NavInputs[ImGuiNavInput_Activate] = 1;
+            } else {
+                click(60,1450,715);
+            }
+            // Neither clicking Leave nor typing should reach the dimmed lobby.
+            click(63,1600,54);
+            click(65,960,guest ? 316 : 244);
+            io.KeysDown[VK_DOWN] = frame == 67;
+            if (frame == 68) io.KeysDown[VK_RETURN] = true;
+            if (nativeRoom) {
+                if (frame == 70) io.NavInputs[ImGuiNavInput_DpadUp] = 1;
+                if (frame == 72 || frame == 79) io.NavInputs[ImGuiNavInput_Activate] = 1;
+            }
+        }
         if (connectMode)
             io.MousePos = hosting ? ImVec2(ox + 500 * k, 437 * k) : ImVec2(ox + 500 * k, 700 * k); // a room / Join
         if (mode == "native-connect") {
@@ -372,13 +411,71 @@ int main(int argc, char** argv)
         } else if (testMode) {
             md::ui::sprites::DrawTest();
         } else if (roomMode) {
+            using A = md::ui::RoomAction;
+            using C = md::menu::ConnectionActions;
+            auto state = FakeRoom();
+            state.players.push_back({8,"Player Eight"});
+            if (guest) state.myId = 4;
+            state.roomName = "Salon de amichy";
             md::ui::RoomView view;
-            view.status = "salamander77 doesn't have Roshin Yukai and would sit it out.";
-            view.statusTone = md::ui::RoomView::Tone::Bad;
-            view.songTitle = "Roshin Yukai";
-            view.songDifficulty = 2;
-            view.inviteUrl = "wss://multidiva.cachee.win";
-            md::ui::DrawRoomScene(FakeRoom(), view);
+            view.mainMenu = native;
+            view.layout = {native,1,false};
+            view.layout.lobbyBackdrop = nativeRoom;
+            view.french = !guest;
+            view.host = !guest;
+            view.options = frame >= 62 && frame < 74;
+            view.botRunning = frame >= 32;
+            if (!native) {
+                view.status = "salamander77 doesn't have Roshin Yukai and would sit it out.";
+                view.statusTone = md::ui::RoomView::Tone::Bad;
+            }
+            if (guest) {
+                view.songTitle = "Roshin Yukai";
+                view.songDifficulty = 2;
+                view.charts = {2,4,6,8,9};
+                view.songBpm = 165;
+            } else {
+                view.songHint = "Choisissez une chanson";
+                view.inviteUrl = "wss://example.test";
+            }
+            auto a = md::ui::DrawRoomScene(state, view);
+            auto expected = frame == 12 ? A::Chat : frame == 17 && !guest ? A::CopyInvite
+                : frame == 24 ? A::Leave : frame == 31 && !guest ? A::ToggleBot
+                : frame == 38 ? (guest && !native ? A::ToggleReady : A::PickSong)
+                : frame == 61 ? A::Options : frame == 66 ? (guest ? A::ToggleOutfits : A::ToggleMode)
+                : frame == 68 ? (guest ? A::ToggleLeaderboard : A::ToggleOutfits)
+                : nativeRoom && frame == 72 ? (guest ? A::ToggleOutfits : A::ToggleMode)
+                : nativeRoom && frame == 79 ? A::Options : A::None;
+            const auto& plates = view.actions.plates;
+            if (a.kind != expected || (a.kind == A::Chat && a.text != std::string(180,'a'))
+                || (nativeRoom && frame == 59 && !plates[C::Settings].focused)
+                || (view.options && io.WantTextInput)
+                || (frame == 62 && !plates[guest ? C::Outfits : C::Rules].focused)
+                || !plates[C::Leave].width || !plates[C::Settings].width
+                || bool(plates[C::Invite].width) != !guest || bool(plates[C::Bot].width) != !guest
+                || !plates[C::Song].width || bool(plates[C::Rules].width) != (view.options && !guest)) {
+                fprintf(stderr, "lobby action failed at %d, got %d expected %d\n", frame, a.kind, expected);
+                return 14;
+            }
+            int highlighted = 0;
+            for (const auto& plate : plates) {
+                if (!plate.width) continue;
+                if (plate.focused && ++highlighted > 1) {
+                    fprintf(stderr, "multiple focused lobby controls at %d\n", frame);
+                    return 17;
+                }
+                if (plate.x < 0 || plate.x+plate.width > 1920 || plate.y+plate.height > 910) return 15;
+                for (const auto& other : plates) {
+                    if (!other.width || &other == &plate) continue;
+                    if ((&plate >= &plates[C::Rules]) != (&other >= &plates[C::Rules])) continue;
+                    if (plate.x < other.x+other.width && other.x < plate.x+plate.width
+                        && plate.y < other.y+other.height && other.y < plate.y+plate.height) {
+                        fprintf(stderr, "overlapping lobby controls at %d\n",frame);
+                        return 16;
+                    }
+                }
+            }
+            if (view.options && highlighted != 1) return 18;
         } else {
             md::mp::State s = FakeState(frame >= 60);
             md::ui::DrawLeaderboard(s);
@@ -427,7 +524,20 @@ int main(int argc, char** argv)
             }
         }
         if (mode == "footer" || native) {
-            unsigned char expected = frame < 60 ? 0 : 255;
+            unsigned char expected = frame < 60 ? 0 : nativeRoom ? 90 : 255;
+            if (nativeRoom) {
+                // Both sides of the footer boundary must show the same engine
+                // backdrop. Only the options dimmer may change these pixels.
+                for (int y = int(875*k); y < int(924*k); ++y) {
+                    auto* pixels = static_cast<unsigned char*>(map.pData) + y*map.RowPitch;
+                    int x = int(ox+1800*k);
+                    for (int channel = 0; channel < 3; ++channel)
+                        if (pixels[4*x+channel] != expected) {
+                            fprintf(stderr, "lobby covered the engine backdrop at %d,%d\n",x,y);
+                            return 19;
+                        }
+                }
+            }
             // The frozen Multiplayer caption sits behind the native Yes plate.
             if (!native && bgW >= 1920*k) {
                 int ink = 0;
@@ -447,7 +557,7 @@ int main(int argc, char** argv)
                     return 7;
                 }
             }
-            if (native) {
+            if (native && !nativeRoom) {
                 for (int y = int(185*k); y < int(805*k); ++y) {
                     auto* pixels = static_cast<unsigned char*>(map.pData) + y*map.RowPitch;
                     for (int x : {int(ox+100*k), int(ox+(connectMode ? 960 : 335)*k), int(ox+1810*k)}) {
@@ -496,7 +606,7 @@ int main(int argc, char** argv)
                 return 8;
             }
         }
-        std::string out = outDir + (connectMode || native || mode == "footer" || mode == "menu" || mode == "modes" || mode == "results" || mode == "address" ? "\\" + mode + (frame == 59 ? ".png" : "_b.png")
+        std::string out = outDir + (connectMode || native || mode == "room-guest" || mode == "footer" || mode == "menu" || mode == "modes" || mode == "results" || mode == "address" ? "\\" + mode + (frame == 59 ? ".png" : "_b.png")
                                    : testMode ? (frame == 59 ? "\\test.png" : "\\test_2.png")
                                    : roomMode ? (frame == 59 ? "\\room.png" : "\\room_2.png")
                                               : (frame == 59 ? "\\leaderboard.png" : "\\leaderboard_swap.png"));
