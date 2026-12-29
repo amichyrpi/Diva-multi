@@ -63,12 +63,15 @@ struct ModeLayout {
 };
 enum class ModeAction { None, Local, Online, Back };
 ModeAction DrawModeChoice(bool french, int& selection, bool move, bool accept, bool cancel, const ModeLayout& layout = {});
-bool DrawAddressSetup(bool french, std::string& url, std::string& token);
+bool DrawAddressSetup(bool french, std::string& url, std::string& token,
+    const menu::ConnectionLayout& layout, menu::ConnectionActions& actions);
 bool DrawRoundResults(const mp::State& state, bool french);
 RoomAction DrawRoomScene(const mp::State& s, const RoomView& view);
 
 // What the connect screen shows and edits besides mp::State. `name` and `server` are edited in place.
 struct ConnectView {
+    menu::ConnectionLayout layout;
+    menu::ConnectionActions actions;
     bool local = false, french = false;
     std::string* name = nullptr;
     std::string* server = nullptr;

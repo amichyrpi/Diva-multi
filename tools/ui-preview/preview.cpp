@@ -1,7 +1,7 @@
 // Renders the in-game leaderboard offscreen (D3D11 WARP) over a game screenshot and saves PNGs,
 // so the overlay's look can be checked without launching the game.
 //
-//   ui-preview.exe <background.png> <avatars dir> <out dir> [room|test|menu|modes|fade|footer|lan|results|address] [sprite pack dir]
+//   ui-preview.exe <background.png> <avatars dir> <out dir> [room|test|menu|modes|fade|footer|lan|results|address|native-connect|native-host|native-address] [sprite pack dir]
 //
 // The sprite pack (the game's decoded UI sheets + font tables) is made locally by a research script and never
 // committed or shipped; without it, game sprites and the game font are simply missing from the render.
@@ -150,7 +150,9 @@ int main(int argc, char** argv)
     g_avatarDir = argv[2];
     const std::string mode = argc > 4 ? argv[4] : "";
     const bool roomMode = mode == "room", testMode = mode == "test";
-    const bool connectMode = mode == "lan" || mode == "connect" || mode == "connect2", hosting = mode == "connect2";
+    const bool native = mode == "native-connect" || mode == "native-host" || mode == "native-address";
+    const bool hosting = mode == "connect2" || mode == "native-host";
+    const bool connectMode = mode == "lan" || mode == "connect" || hosting || mode == "native-connect";
     std::string outDir = argv[3];
 
     int bgW = 0, bgH = 0;
@@ -231,10 +233,28 @@ int main(int argc, char** argv)
         io.MouseDown[0] = roomMode && frame == 61;
         if (connectMode)
             io.MousePos = hosting ? ImVec2(ox + 500 * k, 437 * k) : ImVec2(ox + 500 * k, 700 * k); // a room / Join
+        if (mode == "native-connect") {
+            io.MousePos = ImVec2(ox + (frame < 60 || frame >= 68 ? 500 : 1400)*k,
+                (frame < 60 || (frame >= 64 && frame < 68) ? 680 : 580)*k);
+            io.MouseDown[0] = frame == 56 || frame == 61 || frame == 66 || frame == 68;
+        } else if (mode == "native-host") {
+            io.MousePos = ImVec2(ox + (frame < 42 ? 510 : 1410)*k,
+                (frame < 30 || (frame >= 42 && frame < 60) ? 610 : 715)*k);
+            io.MouseDown[0] = frame == 23 || frame == 35 || frame == 47 || frame == 63;
+        } else if (mode == "native-address") {
+            io.MousePos = ImVec2(ox + 960*k, 725*k);
+            io.MouseDown[0] = frame == 56;
+        }
         io.MouseWheel = roomMode && frame == 20 ? -1.0f : 0.0f; // one notch down: the list scrolls a row
         ImGui_ImplDX11_NewFrame();
         ImGui::NewFrame();
         ImGui::GetBackgroundDrawList()->AddImage((ImTextureID)bgTex.srv, ImVec2(0, 0), io.DisplaySize);
+        if (native) {
+            // Simulate an existing engine frame. Only form content and
+            // the small localized title region should change its pixels.
+            ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0,0),io.DisplaySize,
+                frame < 60 ? IM_COL32_BLACK : IM_COL32_WHITE);
+        }
         if (mode == "fade") {
             // Two native menu transitions, one over white and one over black.
             ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0,0),io.DisplaySize,
@@ -273,9 +293,15 @@ int main(int argc, char** argv)
                 fprintf(stderr, "mode selection failed on frame %d\n", frame);
                 return 3;
             }
-        } else if (mode == "address") {
+        } else if (mode == "address" || mode == "native-address") {
             static std::string url = "wss://example.test", token = "preview-only";
-            md::ui::DrawAddressSetup(true, url, token);
+            md::menu::ConnectionActions actions;
+            bool save = md::ui::DrawAddressSetup(true, url, token, {native,1,native}, actions);
+            const auto& plate = actions.plates[md::menu::ConnectionActions::Save];
+            if (native && (save != (frame == 57) || plate.width != 780 || plate.x != 570 || (frame > 1 && !plate.focused))) {
+                fprintf(stderr, "address save failed at frame %d\n", frame);
+                return 11;
+            }
         } else if (mode == "results") {
             auto state = FakeRoom();
             for (const auto& p : state.players)
@@ -288,7 +314,9 @@ int main(int argc, char** argv)
             md::ui::ConnectView v;
             static std::string name = "littl", server;
             server = hosting ? "wss://multidiva.cachee.win" : "wss://wiggly-miku.trycloudflare.com";
-            if (mode == "lan") {
+            v.layout = {native, 1, native};
+            v.french = mode == "native-connect";
+            if (mode == "lan" || (mode == "native-connect" && frame < 60)) {
                 v.local = v.french = true;
                 server = "192.168.1.12";
             }
@@ -298,15 +326,49 @@ int main(int argc, char** argv)
             v.serverShown = "multidiva.cachee.win";
             if (!hosting && !v.local) { // after a drop
                 st.connError = "Connection to the server was lost.";
-                v.rejoinRoom = "kat's room";
+                v.rejoinRoom = native ? "Salon de la deuxième équipe de joueurs" : "kat's room";
             }
             if (hosting) {
+                v.french = native;
+                v.copied = native && frame > 48;
                 v.hostPhase = md::ui::ConnectView::HostPhase::Ready;
                 v.hostUrl = "wss://multidiva.cachee.win";
                 st.rooms = { { "littl's room", "littl", 3, false }, { "miku", "Miku Bot", 1, false },
                     { "late night EXEX", "salamander77", 4, true } };
             }
-            md::ui::DrawConnectScene(st, v);
+            auto action = md::ui::DrawConnectScene(st, v);
+            using md::menu::ConnectionActions;
+            using md::ui::ConnectAction;
+            const auto& plates = v.actions.plates;
+            if (mode == "native-host") {
+                auto expected = frame == 24 ? ConnectAction::CreateRoom : frame == 36 ? ConnectAction::Disconnect
+                    : frame == 48 ? ConnectAction::CopyAddress : frame == 64 ? ConnectAction::StopHosting : ConnectAction::None;
+                const auto& create = plates[ConnectionActions::CreateRoom];
+                const auto& quit = plates[ConnectionActions::Disconnect];
+                const auto& copy = plates[ConnectionActions::Copy];
+                const auto& stop = plates[ConnectionActions::Stop];
+                if (action != expected || create.width != 780 || quit.width != 780 || copy.width != 780 || stop.width != 780
+                    || create.y + 90 >= quit.y || create.y != copy.y || quit.y != stop.y || create.y <= 542
+                    || quit.y + 90 >= 781 || (frame == 59 && !copy.focused) || (frame == 69 && !stop.focused)) {
+                    fprintf(stderr, "host controls failed at frame %d\n", frame);
+                    return 12;
+                }
+            } else if (mode == "native-connect") {
+                auto expected = frame == 57 ? ConnectAction::Connect : frame == 62 ? ConnectAction::AddressSetup
+                    : frame == 67 ? ConnectAction::Host : frame == 69 ? ConnectAction::Rejoin : ConnectAction::None;
+                const auto& address = plates[ConnectionActions::AddressSetup];
+                const auto& rejoin = plates[ConnectionActions::Rejoin];
+                const auto& host = plates[ConnectionActions::Host];
+                const auto& join = plates[ConnectionActions::Join];
+                bool shortcuts = v.local ? address.width == 0 && rejoin.width == 0
+                    : address.width == host.width && address.x == host.x && address.y + 90 < host.y
+                    && rejoin.width == join.width && rejoin.x == join.x && rejoin.y == address.y
+                    && (frame != 62 || address.focused) && (frame != 69 || rejoin.focused);
+                if (action != expected || join.width != 780 || host.width != 780 || !shortcuts) {
+                    fprintf(stderr, "connection action failed at frame %d\n", frame);
+                    return 9;
+                }
+            }
         } else if (testMode) {
             md::ui::sprites::DrawTest();
         } else if (roomMode) {
@@ -364,10 +426,10 @@ int main(int argc, char** argv)
                 }
             }
         }
-        if (mode == "footer") {
+        if (mode == "footer" || native) {
             unsigned char expected = frame < 60 ? 0 : 255;
             // The frozen Multiplayer caption sits behind the native Yes plate.
-            if (bgW >= 1920*k) {
+            if (!native && bgW >= 1920*k) {
                 int ink = 0;
                 for (int y = int(556*k); y < int(570*k); ++y) {
                     auto* pixels = static_cast<unsigned char*>(map.pData) + y*map.RowPitch;
@@ -383,6 +445,33 @@ int main(int argc, char** argv)
                 if (!ink) {
                     fprintf(stderr, "missing caption behind exit dialog\n");
                     return 7;
+                }
+            }
+            if (native) {
+                for (int y = int(185*k); y < int(805*k); ++y) {
+                    auto* pixels = static_cast<unsigned char*>(map.pData) + y*map.RowPitch;
+                    for (int x : {int(ox+100*k), int(ox+(connectMode ? 960 : 335)*k), int(ox+1810*k)}) {
+                        if (x >= 0 && x < bgW && pixels[4*x] != expected) {
+                            fprintf(stderr, "connection UI painted over a native window or background\n");
+                            return 10;
+                        }
+                    }
+                }
+            }
+            if (mode == "native-host" && ox >= 0) {
+                // Create Room is idle in both captures. Check the actual
+                // rendered label against the stock menu's grey lettering.
+                int grey = 0;
+                for (int y = int(575*k); y < int(635*k); ++y) {
+                    auto* pixels = static_cast<unsigned char*>(map.pData) + y*map.RowPitch;
+                    for (int x = int(ox+230*k); x < int(ox+790*k); ++x) {
+                        auto* p = pixels + 4*x;
+                        if (p[0] == 139 && p[1] == 141 && p[2] == 147) ++grey;
+                    }
+                }
+                if (grey < 100*k*k) {
+                    fprintf(stderr, "missing grey idle button label\n");
+                    return 13;
                 }
             }
             int titleInk = 0;
@@ -407,7 +496,7 @@ int main(int argc, char** argv)
                 return 8;
             }
         }
-        std::string out = outDir + (connectMode || mode == "footer" || mode == "menu" || mode == "modes" || mode == "results" || mode == "address" ? "\\" + mode + (frame == 59 ? ".png" : "_b.png")
+        std::string out = outDir + (connectMode || native || mode == "footer" || mode == "menu" || mode == "modes" || mode == "results" || mode == "address" ? "\\" + mode + (frame == 59 ? ".png" : "_b.png")
                                    : testMode ? (frame == 59 ? "\\test.png" : "\\test_2.png")
                                    : roomMode ? (frame == 59 ? "\\room.png" : "\\room_2.png")
                                               : (frame == 59 ? "\\leaderboard.png" : "\\leaderboard_swap.png"));

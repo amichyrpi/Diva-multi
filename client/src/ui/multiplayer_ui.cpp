@@ -523,6 +523,17 @@ static bool s_fullScreen = false; // the last DrawLobby drew a full-screen scree
 static int s_screenFrame = -1;    // ImGui frame it was last drawn in
 static bool s_addressSetup = false;
 
+menu::ConnectionPage CurrentConnectionPage()
+{
+    using Page = menu::ConnectionPage;
+    if (s_classic || s_modes) return Page::None;
+    if (s_addressSetup) return Page::Address;
+    const auto& s = mp::Get();
+    if (s.inRoom) return Page::None;
+    if (s.conn == mp::Conn::Online) return Page::Rooms;
+    return s_local ? Page::Local : Page::Online;
+}
+
 void OpenMultiplayer()
 {
     s_classic = s_addressSetup = false;
@@ -652,19 +663,17 @@ static void DrawScreens(bool* open)
         }
         return;
     }
-    if (back && !ImGui::GetIO().WantTextInput && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) {
-        launch::PlayGameSound("se_ft_sys_cansel_01");
-        if (s_addressSetup)
-            s_addressSetup = false;
-        else if (s.conn == mp::Conn::Offline && !s.reconnecting && !host::IsActive())
-            s_modes = true;
-        else
-            *open = false;
-        return;
-    }
-
+    // Finish drawing this frame before changing pages. The game's window
+    // and footer are already submitted, including on the Back input frame.
+    bool cancel = back && !ImGui::GetIO().WantTextInput && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
+    if (cancel) launch::PlayGameSound("se_ft_sys_cansel_01");
     if (s_addressSetup) {
-        if (DrawAddressSetup(fr,s_tunnelUrl,s_tunnelToken)) {
+        menu::ConnectionActions actions;
+        bool save = DrawAddressSetup(fr, s_tunnelUrl, s_tunnelToken, menu::GetConnectionLayout(), actions);
+        menu::SetConnectionActions(actions);
+        if (cancel) {
+            s_addressSetup = false;
+        } else if (save) {
             cfg.tunnelUrl = s_tunnelUrl;
             cfg.tunnelToken = s_tunnelToken;
             SaveConfig();
@@ -673,6 +682,10 @@ static void DrawScreens(bool* open)
         return;
     }
     if (s.inRoom) {
+        if (cancel) {
+            *open = false;
+            return;
+        }
         RoomView view;
         view.french = fr;
         view.mainMenu = menu::Active();
@@ -777,6 +790,7 @@ static void DrawScreens(bool* open)
 
     static DWORD s_copiedAt = 0;
     ConnectView v;
+    v.layout = menu::GetConnectionLayout();
     v.name = &cfg.name;
     v.local = s_local;
     v.french = fr;
@@ -802,6 +816,14 @@ static void DrawScreens(bool* open)
     if (s_local == s_rejoinLocal) v.rejoinRoom = s.rejoinRoom;
 
     auto action = DrawConnectScene(s, v);
+    menu::SetConnectionActions(v.actions);
+    if (cancel) {
+        if (s.conn == mp::Conn::Offline && !s.reconnecting && !host::IsActive())
+            s_modes = true;
+        else
+            *open = false;
+        return;
+    }
     if (action != ConnectAction::None && action != ConnectAction::Save)
         launch::PlayGameSound("se_ft_sys_enter_01");
     switch (action) {

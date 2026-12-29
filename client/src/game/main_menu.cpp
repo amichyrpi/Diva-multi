@@ -66,6 +66,8 @@ void* rowAet;
 void* menuFooter;
 void* scene;
 int choice = -1;
+ConnectionPage connection = ConnectionPage::None;
+bool HasFooter() { return choice >= 0 || connection != ConnectionPage::None; }
 ULONGLONG entered;
 Row modes[2];
 
@@ -99,13 +101,93 @@ void StopLoading()
     loader = {};
 }
 
+// Use the same common AET set and argument lifecycle as WAIT_SCREEN. These
+// are our own actors. Never resize another task's dialog or release its ID.
+constexpr uintptr_t InitArgs = 0x14028D560, CreateAet = 0x1402CA220;
+constexpr uintptr_t DestroyArgs = 0x1401A9100, ShowAet = 0x1402CA3A0;
+auto initArgs = (void*(*)(void*, unsigned, const char*, int, unsigned))InitArgs;
+auto createAet = (unsigned(*)(void*, unsigned))CreateAet;
+auto destroyArgs = (void(*)(void*))DestroyArgs;
+auto showAet = (void(*)(unsigned))ShowAet;
+auto freeLayer = (void(*)(unsigned*))FreeLayer;
+bool windowsReady;
+bool Named(void* aet, const char* expected);
+
+struct CommonLayer {
+    const char* name;
+    unsigned id = 0;
+    void* actor = nullptr;
+
+    bool Valid() const {
+        return id && actor && findAet(nullptr, id) == actor && Named(actor, name);
+    }
+    bool Open(int priority = 10, int playback = 2) {
+        alignas(16) unsigned char args[0x160]{};
+        initArgs(args, 0x521, name, priority, playback);
+        id = createAet(args, 0);
+        destroyArgs(args);
+        actor = id ? findAet(nullptr, id) : nullptr;
+        if (!Valid()) {
+            if (id) freeLayer(&id);
+            actor = nullptr;
+            return false;
+        }
+        showAet(id);
+        return true;
+    }
+    void Close() {
+        if (Valid()) freeLayer(&id);
+        id = 0;
+        actor = nullptr;
+    }
+};
+CommonLayer joinWindow{"cmn_win_g"}, hostWindow{"cmn_win_y"}, actionButton{"cmn_menu_yes"};
+ConnectionActions requestedActions, drawnActions;
+float windowOpacity;
+ULONGLONG windowSince;
+
+void CloseWindows()
+{
+    actionButton.Close();
+    requestedActions = drawnActions = {};
+    joinWindow.Close();
+    hostWindow.Close();
+    windowOpacity = 0;
+}
+
+void TickWindows(ULONGLONG now)
+{
+    if (!scene || connection == ConnectionPage::None || !windowsReady) {
+        CloseWindows();
+        return;
+    }
+    const bool single = connection == ConnectionPage::Address;
+    const bool wasSingle = !joinWindow.id;
+    if (hostWindow.id && single != wasSingle) CloseWindows();
+    if (!hostWindow.id) {
+        windowSince = now;
+        // Windows play the game's entrance followed by its idle loop.
+        if (hostWindow.Open() && (single || joinWindow.Open())) {
+            // The common button has a separate, looping cursor animation.
+            actionButton.Open(11, 3);
+            return;
+        }
+    } else if (hostWindow.Valid() && (single || joinWindow.Valid())) {
+        // A replacement common set can be missing the visible window art.
+        if (windowOpacity > 0 || now - windowSince < 500) return;
+    }
+    CloseWindows();
+    windowsReady = false;
+    Log("menu: common windows unavailable, using standalone cards");
+}
+
 void TickPage()
 {
     const auto now = GetTickCount64();
     if (page == Page::Opening && modal) {
         page = Page::Ready;
-        if (choice >= 0 && scene) songs::BeginMenuMusic();
-        if (choice >= 0 && scene && loaderReady) {
+        if (HasFooter() && scene) songs::BeginMenuMusic();
+        if (HasFooter() && scene && loaderReady) {
             startBg(&loader);
             startCaption(&loader);
             if (loader.background && loader.caption) {
@@ -116,17 +198,20 @@ void TickPage()
             }
         }
     }
-    if (choice >= 0 && scene && !backLegend.id)
+    if (HasFooter() && scene && !backLegend.id)
         backLegend = ui::sprites::RequestBackLegend();
     // Give the native Back sprite a short grace period on slower disks.
     // Never block navigation indefinitely if another mod replaced the set.
-    if (page == Page::Loading && (choice < 0 ||
+    if (page == Page::Loading && (!HasFooter() ||
         now - loadingSince >= LoadingMs + (backLegend.id ? 0 : 600))) {
         StopLoading();
         entered = now;
         page = Page::Ready;
     }
-    if (page == Page::Ready) songs::TickMenuMusic();
+    if (page == Page::Ready) {
+        songs::TickMenuMusic();
+        TickWindows(now);
+    }
 }
 
 // key_help_anm supplies coordinates to a separate key renderer. Disabling
@@ -137,6 +222,7 @@ constexpr uintptr_t KeyHelpVtable = 0x140CC70B8;
 void ClosePage(void* obj, bool restoreMusic = false)
 {
     StopLoading();
+    CloseWindows();
     songs::EndMenuMusic(restoreMusic);
     ui::sprites::ReleaseBackLegend();
     backLegend = {};
@@ -168,6 +254,8 @@ struct Label {
     Row* slot;
     float opacity;
     Row::Occlusion* answer;
+    const Panel* panel;
+    const ActionPlate* action;
 };
 thread_local Label label;
 
@@ -175,7 +263,37 @@ void VideoHook(void* aet, const float* matrix, void* layer, float frame, float o
 {
     if (label.aet == aet && layer) {
         const char* name = field<const char*>(layer, 0);
-        if (backLegend.id && name && !label.slot && page == Page::Ready && choice >= 0) {
+        if (label.action || label.panel) {
+            // Transform only this actor's video submissions. Each stock
+            // dialog also has a viewport dimmer and each stock action a
+            // localized Yes legend. Neither belongs on the connection page.
+            Panel from, to;
+            if (label.action) {
+                if (!name || !strstr(name, "nswgam_cmn_menu_base")) return;
+                const auto& p = *label.action;
+                from = {-440,-52,880,104};
+                to = {p.x,p.y,p.width,90};
+                opacity *= windowOpacity;
+                label.opacity = std::max(label.opacity, opacity);
+            } else {
+                if (!name || !strstr(name, "nswgam_cmn_win_base")) return;
+                if (!strcmp(name, "nswgam_cmn_win_base.pic"))
+                    windowOpacity = std::clamp(opacity, 0.f, 1.f);
+                from = {231,118,1462,852};
+                to = *label.panel;
+            }
+            const float sx = to.w / from.w, sy = to.h / from.h;
+            alignas(16) float m[16];
+            memcpy(m, matrix, sizeof(m));
+            m[0] *= sx;
+            m[1] *= sx;
+            m[4] *= sy;
+            m[5] *= sy;
+            m[3] = to.x + (matrix[3] - from.x) * sx;
+            m[7] = to.y + (matrix[7] - from.y) * sy;
+            return drawVideo(aet, m, layer, frame, opacity);
+        }
+        if (backLegend.id && name && !label.slot && page == Page::Ready && HasFooter()) {
             // Console prompts are AET sprites. Substitute only the quit
             // legend in a temporary layer, retaining the native pad art.
             const float dx = backLegend.quitWidth - backLegend.width;
@@ -256,10 +374,10 @@ void VideoHook(void* aet, const float* matrix, void* layer, float frame, float o
     drawVideo(aet, matrix, layer, frame, opacity);
 }
 
-void DrawFiltered(void* aet, Row* slot, Row::Occlusion* answer = nullptr)
+void DrawFiltered(void* aet, Row* slot, Row::Occlusion* answer = nullptr, const Panel* panel = nullptr)
 {
     Label previous = label;
-    label = {aet, slot, 0, answer};
+    label = {aet, slot, 0, answer, panel, nullptr};
     drawAet(aet);
     label = previous;
 }
@@ -311,13 +429,44 @@ void DrawChoices()
     }
 }
 
+void DrawAction(void* aet, const ActionPlate& plate, ActionPlate& drawn)
+{
+    if (plate.width <= 0) return;
+    auto& frame = field<float>(aet, 0x8C);
+    const float saved = frame;
+    // The authored inactive segment precedes the 30..89 focus loop.
+    if (!plate.focused) frame = 12.f;
+    Label previous = label;
+    label = {aet, nullptr, 0, nullptr, nullptr, &plate};
+    drawAet(aet);
+    if (label.opacity > 0) drawn = plate;
+    label = previous;
+    frame = saved;
+}
+
 void AetHook(void* aet)
 {
+    if (aet == actionButton.actor && actionButton.Valid()) {
+        if (connection != ConnectionPage::None && Active()) {
+            for (int i = 0; i < ConnectionActions::Count; ++i)
+                DrawAction(aet, requestedActions.plates[i], drawnActions.plates[i]);
+        }
+        return;
+    }
+    // Common windows belong to a different scene from the main menu.
+    if (aet == joinWindow.actor || aet == hostWindow.actor) {
+        const bool join = aet == joinWindow.actor;
+        if ((join ? joinWindow : hostWindow).Valid()) {
+            if (connection == ConnectionPage::None || !Active()) return;
+            const Panel& bounds = connection == ConnectionPage::Address ? AddressPanel : join ? JoinPanel : HostPanel;
+            return DrawFiltered(aet, nullptr, nullptr, &bounds);
+        }
+    }
     if (scene && field<void*>(aet, 0x10) == scene && Active()) {
-        if (page != Page::Ready || choice < 0) return;
+        if (page != Page::Ready || !HasFooter()) return;
         // Submit only this page's layers, once per engine draw.
         if (aet == menuFooter) {
-            DrawChoices();
+            if (choice >= 0) DrawChoices();
             return drawAet(aet);
         }
         if (Named(aet, "footer_back") || Named(aet, "help_text") || Named(aet, "key_help_anm"))
@@ -438,10 +587,25 @@ void HelpHook(void* footer, unsigned char index)
     if (!current || footer != static_cast<unsigned char*>(current) + 0x300)
         return drawHelp(footer, index);
     if (backdrop && Active()) {
-        if (scene && page == Page::Ready && choice >= 0) {
+        if (scene && page == Page::Ready && HasFooter()) {
             DrawPageKeys();
             if (!helpReady) return;
             const bool fr = steam::French();
+            switch (connection) {
+            case ConnectionPage::Local:
+                return DrawMultiplayerHelp(footer, fr ? "Rejoignez une partie ou hébergez-en une sur votre réseau local."
+                    : "Join or host a game on your local network.");
+            case ConnectionPage::Online:
+                return DrawMultiplayerHelp(footer, fr ? "Saisissez l'adresse du serveur ou hébergez une partie en ligne."
+                    : "Enter a server address or host an online game.");
+            case ConnectionPage::Rooms:
+                return DrawMultiplayerHelp(footer, fr ? "Choisissez un salon ou créez le vôtre."
+                    : "Choose a room or create your own.");
+            case ConnectionPage::Address:
+                return DrawMultiplayerHelp(footer, fr ? "Saisissez votre adresse permanente et le jeton du tunnel."
+                    : "Enter your permanent address and tunnel token.");
+            case ConnectionPage::None: break;
+            }
             DrawMultiplayerHelp(footer, choice == 0
                 ? (fr ? "Jouez avec vos amis sur le même réseau local." : "Play with friends on the same local network.")
                 : (fr ? "Créez ou rejoignez un salon en ligne." : "Create or join an online lobby."));
@@ -642,6 +806,13 @@ void Install()
     loaderReady = matches(StartBg, bgIn) && matches(StopBg, bgOut)
         && matches(StartCaption, captionIn) && matches(StopCaption, captionOut);
     if (!loaderReady) Log("menu: unrecognised loading screen, skipping transition");
+    const unsigned char argsIn[] = {0x48,0x89,0x5C,0x24,0x10,0x48,0x89,0x4C,0x24,0x08,0x55,0x56};
+    const unsigned char argsOut[] = {0x48,0x89,0x5C,0x24,0x10,0x57,0x48,0x83,0xEC,0x20,0x48,0x8B};
+    const unsigned char create[] = {0x40,0x53,0x48,0x81,0xEC,0x90,0x01,0x00,0x00,0x48,0x8B,0x05};
+    const unsigned char show[] = {0x8B,0xD1,0xE9,0xD9,0x88,0xFC,0xFF};
+    windowsReady = matches(InitArgs, argsIn) && matches(DestroyArgs, argsOut)
+        && matches(CreateAet, create) && matches(ShowAet, show);
+    if (!windowsReady) Log("menu: unrecognised common AET helpers, using standalone cards");
     const unsigned char readOrigin[] = {0x48,0x8B,0x03,0x48,0x8D,0x54,0x24,0x20,0x48,0x8B,0xCB,0xFF,0x50,0x10};
     keysReady = matches(DrawPCKeys, expected) && matches(DrawPCKeys + 0x7C, readOrigin);
     fadeReadable = matches(FadeCheck, readFade);
@@ -724,11 +895,25 @@ void SetEnabled(bool show)
     openRequested = false;
 }
 bool TakeOpen() { bool result = openRequested; openRequested = false; return result; }
-void SetModal(bool open, int mode)
+void SetConnectionActions(const ConnectionActions& actions)
+{
+    requestedActions = actions;
+    drawnActions = {};
+}
+ConnectionLayout GetConnectionLayout()
+{
+    if (!Active() || (page == Page::Ready && !scene)) return {};
+    if (page != Page::Ready || connection == ConnectionPage::None) return {false, 0};
+    return {true, windowsReady ? windowOpacity : 1.f, windowsReady, drawnActions};
+}
+void SetModal(bool open, int mode, ConnectionPage requested)
 {
     modal = open;
     int next = open && unsigned(mode) < 2 ? mode : -1;
-    if (choice == next) return;
+    if (!open || next >= 0) requested = ConnectionPage::None;
+    if (choice == next && connection == requested) return;
+    connection = requested;
+    requestedActions = drawnActions = {};
     helpScroll = -1;
     if (choice < 0 || next < 0) modes[0] = modes[1] = {};
     if (choice < 0) entered = GetTickCount64();

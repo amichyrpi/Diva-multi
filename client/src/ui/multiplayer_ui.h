@@ -1,4 +1,5 @@
 #pragma once
+#include "../game/main_menu.h"
 
 namespace md::ui {
 
@@ -8,6 +9,7 @@ void DrawLobby(bool* open);
 void OpenMultiplayer();
 bool ChoosingMode();
 int ModeChoice();
+menu::ConnectionPage CurrentConnectionPage();
 bool TakeSongSelectRequest();
 bool LobbyIsFullScreen(); // the last DrawLobby drew a full-screen screen (the game's keyboard is blocked meanwhile)
 void SetClassicLobby(bool classic);

@@ -359,7 +359,9 @@ void OverlayFrame(IDXGISwapChain* swapChain)
         DrawBugReport();
     }
     bool modal = !s_hidden && !ClassicLobby() && (s_lobbyOpen || (mp::Get().showResults && !g_session.inSong));
-    menu::SetModal(modal, s_lobbyOpen && !results && ChoosingMode() ? ModeChoice() : -1);
+    const bool lobby = modal && s_lobbyOpen && !results;
+    menu::SetModal(modal, lobby && ChoosingMode() ? ModeChoice() : -1,
+        lobby ? CurrentConnectionPage() : menu::ConnectionPage::None);
     if (screen && !modal) s_lastTyping = GetTickCount();
     SetKeyboardBlocked(modal || GetTickCount() - s_lastTyping < KeyboardBlockGraceMs);
     EndFrameEscape();

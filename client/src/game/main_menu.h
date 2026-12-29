@@ -29,7 +29,27 @@ bool ModePageVisible();
 bool EnteringModes();
 Row ModeRow(int slot);
 bool TakeOpen();
-void SetModal(bool open, int mode = -1);
+enum class ConnectionPage { None, Local, Online, Rooms, Address };
+// Geometry shared by the game's common windows and their editable contents.
+struct Panel { float x, y, w, h; };
+constexpr Panel JoinPanel{80,170,860,640}, HostPanel{980,170,860,640}, AddressPanel{315,200,1290,620};
+struct ActionPlate {
+    float x = 0, y = 0, width = 0;
+    bool focused = false;
+};
+struct ConnectionActions {
+    enum Slot { Join, Host, CreateRoom, Disconnect, Copy, Stop, Save, AddressSetup, Rejoin, Count };
+    ActionPlate plates[Count]{};
+};
+void SetConnectionActions(const ConnectionActions& actions);
+struct ConnectionLayout {
+    bool native = false;
+    float opacity = 1;
+    bool windows = false;
+    ConnectionActions drawn;
+};
+ConnectionLayout GetConnectionLayout();
+void SetModal(bool open, int mode = -1, ConnectionPage connection = ConnectionPage::None);
 void ReturnToRhythm();
 bool Tapped(int button); // game's mapped buttons, including controller
 } // namespace md::menu

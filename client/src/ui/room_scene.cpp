@@ -58,6 +58,7 @@ namespace set = sprites::set;
 const ImU32 White = IM_COL32(255, 255, 255, 255);
 const ImU32 Ink = IM_COL32(40, 40, 44, 255);       // song select's title color
 const ImU32 InkSoft = IM_COL32(110, 112, 118, 255);
+const ImU32 MenuIdle = IM_COL32(139, 141, 147, 255); // white menu plates
 const ImU32 Shadow = IM_COL32(20, 20, 30, 170);
 const ImU32 TealDark = IM_COL32(10, 110, 118, 255);
 
@@ -493,7 +494,7 @@ bool StartButton(const Ctx& c, float x, float y, const char* label, const char* 
 
 // ---- shared screen parts ----
 
-Ctx BeginScreen(const char* id)
+Ctx BeginScreen(const char* id, bool native = false)
 {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(vp->Pos);
@@ -508,6 +509,7 @@ Ctx BeginScreen(const char* id)
     float S = std::min(vp->Size.y / 1080.0f, vp->Size.x / 1920.0f);
     // Keep the 16:9 layout centred on wider screens.
     Ctx c{ dl, ImVec2(vp->Pos.x + (vp->Size.x - 1920 * S) / 2, vp->Pos.y + (vp->Size.y - 1080 * S) / 2), S };
+    if (native) return c; // the menu task is still animating the background and footer
     ImVec2 o = vp->Pos, e(o.x + vp->Size.x, o.y + vp->Size.y);
     // Background: the game's Miku loading art, mirrored so she stands on the right; a soft wash on the left keeps
     // the content readable. Plain cyan until the common set has been seen loaded.
@@ -686,9 +688,7 @@ FieldResult Field(const Ctx& c, float x, float y, float w, const char* label, st
 }
 
 // The game's help window as a square card: light panel, colored strips on top and bottom (cyan or orange), a title.
-struct Card {
-    float x, y, w, h;
-};
+using Card = menu::Panel;
 Card DrawCard(const Ctx& c, float x, float y, float w, float h, bool orange, const char* title)
 {
     auto stretch = [&](const char* name, float sx, float sy, float sw, float sh, ImU32 tint = White) {
@@ -713,7 +713,7 @@ Card DrawCard(const Ctx& c, float x, float y, float w, float h, bool orange, con
     return Card{ x, y, w, h };
 }
 
-// A small white plate button ("Copy", "Stop hosting"), cyan while hovered: the menu plate stretched to the label.
+// Compact overlay controls for popups and secondary shortcuts.
 bool SmallButton(const Ctx& c, float x, float y, const char* label, int key)
 {
     Style st;
@@ -727,7 +727,7 @@ bool SmallButton(const Ctx& c, float x, float y, const char* label, int key)
         sprites::Draw(c.dl, *sp, c.P(x, y), c.P(x + w, y + h));
     else
         c.dl->AddRectFilled(c.P(x,y),c.P(x+w,y+h),t > .5f ? TealDark : IM_COL32(232,241,247,255),8*c.s);
-    st.color = t > 0.5f ? White : Ink;
+    st.color = t > 0.5f ? White : MenuIdle;
     if (t > 0.5f)
         st.outline = TealDark, st.outlineW = 2;
     Text(c, x + 45, y + (h - 28) / 2 - 3, label, st);
@@ -764,7 +764,7 @@ bool RoomRow(const Ctx& c, const mp::RoomInfo& r, float x, float y, float w, int
     bool lit = t > 0.5f;
     Style name;
     name.px = 34;
-    name.color = lit ? White : Ink;
+    name.color = lit ? White : MenuIdle;
     if (lit)
         name.outline = TealDark, name.outlineW = 2;
     c.dl->PushClipRect(c.P(x+48,y),c.P(x+w-442,y+h),true);
@@ -947,7 +947,7 @@ void DrawMultiplayerRow(const menu::Row& row, bool french, bool native)
     const float k = row.scale;
     const float iconScale = (selected ? 1.18f : 1.f) * k;
     const int glow = int(90 * std::clamp(row.highlight, 0.f, 1.f));
-    const ImU32 face = selected ? White : IM_COL32(139,141,148,255);
+    const ImU32 face = selected ? White : MenuIdle;
     const ImU32 edge = IM_COL32(8, 92+glow, 99+glow, 255);
     const ImU32 depth = IM_COL32(0, 144+glow, 151+glow, 255);
     const ImU32 rim = IM_COL32(0, 155+glow, 162+glow, 255);
@@ -999,7 +999,7 @@ void DrawMultiplayerRow(const menu::Row& row, bool french, bool native)
     c.dl->PopClipRect();
 }
 
-void DrawModeTitle(bool french)
+static void DrawPageTitle(const char* title)
 {
     // Only the flat pink title field contains baked lettering. Sample its
     // blank margin from the active language's sheet. The engine still draws
@@ -1015,9 +1015,14 @@ void DrawModeTitle(bool french)
     blank.uv1 = {right->uv0.x + du*197, right->uv0.y + dv*87};
     c.dl->PushClipRect(c.P(1339,924), c.P(1920,1010), true);
     sprites::Draw(c.dl, blank, c.P(1339,924), c.P(1920,1010));
-    MenuText(c, font, 1884, 959, french ? "Multijoueur" : "Multiplayer",
+    MenuText(c, font, 1884, 959, title,
         94, Align::Right, White, 0, IM_COL32(158,40,111,255));
     c.dl->PopClipRect();
+}
+
+void DrawModeTitle(bool french)
+{
+    DrawPageTitle(french ? "Multijoueur" : "Multiplayer");
 }
 
 ModeAction DrawModeChoice(bool french, int& selection, bool move, bool accept, bool cancel, const ModeLayout& layout)
@@ -1072,19 +1077,100 @@ ModeAction DrawModeChoice(bool french, int& selection, bool move, bool accept, b
     return action;
 }
 
-bool DrawAddressSetup(bool french, std::string& url, std::string& token)
+static void ConnectionCard(const Ctx& c, const menu::ConnectionLayout& layout, Card card, bool gold, const char* title)
 {
-    Ctx c = BeginScreen("##md_address");
-    Text(c,60,30,french ? "En ligne" : "Online",{Font::Bold,48,White});
-    DrawCard(c,315,200,1290,620,true,french ? "Adresse permanente" : "Permanent address");
+    if (!layout.windows) {
+        DrawCard(c, card.x, card.y, card.w, card.h, gold, title);
+        return;
+    }
+    // The game has already drawn the animated body and trim. Only the
+    // multiplayer-specific caption and editable controls belong here.
+    MenuText(c, GetFonts().menuLabel, card.x+46, card.y+82, title, 54, Align::Left, Ink);
+}
+
+static void EndConnection(const Ctx& c, int first, float opacity)
+{
+    if (opacity < 1) {
+        for (int i = first; i < c.dl->VtxBuffer.Size; ++i) {
+            auto& color = c.dl->VtxBuffer[i].col;
+            color = Alpha(color, opacity);
+        }
+    }
+    ImGui::End();
+}
+
+using Controls = menu::ConnectionActions;
+
+// Keep the common plate at the same aspect ratio on every form. Stack
+// related actions so translated labels never change the cursor or hit box.
+static bool ConnectionButton(const Ctx& c, const menu::ConnectionLayout& layout, Controls& actions,
+    Controls::Slot slot, Card panel, float offset, const char* caption, bool enabled = true)
+{
+    constexpr float w = 780, h = 90;
+    const float x = panel.x + (panel.w - w) / 2, y = panel.y + offset;
+    const int key = 500 + slot;
+    if (!layout.native && (slot == Controls::Join || slot == Controls::Host))
+        return StartButton(c, x+(w-530)/2, y, caption, nullptr, enabled, key);
+    Hit hit = enabled ? HitTest(c, key, x, y, w, h) : Hit{};
+    actions.plates[slot] = {x, y, w, hit.hovered};
+    // AET submission precedes Present. Match the caption to the plate
+    // actually drawn this frame, including after a page change.
+    const auto& drawn = layout.drawn.plates[slot];
+    const bool submitted = drawn.width == w && drawn.x == x && drawn.y == y;
+    const bool lit = submitted ? drawn.focused : hit.hovered;
+    if (!submitted) {
+        if (auto* sp = sprites::Find(set::Common, lit ? "MENU_BASE_SEL" : "MENU_BASE"))
+            sprites::Draw(c.dl, *sp, c.P(x,y), c.P(x+w,y+h));
+        else
+            c.dl->AddRectFilled(c.P(x,y), c.P(x+w,y+h), lit ? TealDark : White, 8*c.s);
+        if (lit) {
+            if (auto* cursor = sprites::Find(set::Common, "MENU_BASE_CURSOL"))
+                sprites::Draw(c.dl, *cursor, c.P(x-5,y-2), c.P(x+w+5,y+h+2));
+        }
+    }
+    const float size = slot == Controls::Join || slot == Controls::Host || slot == Controls::Save ? 60.f : 54.f;
+    // Keep a long room name inside the angled ends, including the bevel.
+    std::string shortened;
+    if (slot == Controls::Rejoin) {
+        auto* font = GetFonts().menuLabel;
+        if (!font) font = FallbackFont();
+        if (font->CalcTextSizeA(size, FLT_MAX, 0, caption).x > w-100) {
+            const char* end = nullptr;
+            float dots = font->CalcTextSizeA(size, FLT_MAX, 0, "...").x;
+            font->CalcTextSizeA(size, w-100-dots, 0, caption, nullptr, &end);
+            shortened.assign(caption, end);
+            shortened += "...";
+            caption = shortened.c_str();
+        }
+    }
+    if (lit)
+        MenuText(c, GetFonts().menuLabel, x+w/2, y+37, caption, size, Align::Center, White,
+            IM_COL32(0,155,162,255), IM_COL32(8,92,99,255), IM_COL32(0,144,151,255));
+    else
+        MenuText(c, GetFonts().menuLabel, x+w/2, y+37, caption, size, Align::Center, enabled ? MenuIdle : Alpha(MenuIdle, .65f));
+    return hit.clicked;
+}
+
+bool DrawAddressSetup(bool french, std::string& url, std::string& token,
+    const menu::ConnectionLayout& layout, Controls& actions)
+{
+    actions = {};
+    const char* mode = french ? "En ligne" : "Online";
+    if (layout.native) DrawPageTitle(mode);
+    if (layout.opacity <= 0) return false;
+    Ctx c = BeginScreen("##md_address", layout.native);
+    if (!layout.native) Text(c,60,30,mode,{Font::Bold,48,White});
+    int first = c.dl->VtxBuffer.Size;
+    ConnectionCard(c, layout, menu::AddressPanel, true, french ? "Adresse permanente" : "Permanent address");
     Field(c,420,340,1080,french ? "Adresse" : "Address",&url,nullptr,"wss://multidiva.example.com",255,450);
     Field(c,420,480,1080,french ? "Jeton" : "Token",&token,nullptr,
         french ? "Jeton du tunnel Cloudflare" : "Cloudflare tunnel token",511,451,true);
     Text(c,432,630,french ? "Ne partagez pas votre jeton. Il reste sur ce PC." : "Keep your token private. It stays on this PC.",
         {Font::Thin,32,InkSoft});
-    bool done = SmallButton(c,432,694,french ? "Enregistrer" : "Save",452);
-    Footer(c,french,{{"Esc",french ? "Retour" : "Back"},{"Enter",french ? "Valider" : "Select"}});
-    ImGui::End();
+    bool done = ConnectionButton(c, layout, actions, Controls::Save, menu::AddressPanel, 480, french ? "Enregistrer" : "Save");
+    if (!layout.native)
+        Footer(c,french,{{"Esc",french ? "Retour" : "Back"},{"Enter",french ? "Valider" : "Select"}});
+    EndConnection(c, first, layout.opacity);
     return done;
 }
 
@@ -1318,10 +1404,14 @@ RoomAction DrawRoomScene(const mp::State& s, const RoomView& view)
 
 ConnectAction DrawConnectScene(const mp::State& s, ConnectView& v)
 {
-    Ctx c = BeginScreen("##md_connect");
+    v.actions = {};
     ConnectAction action = ConnectAction::None;
     const bool fr = v.french;
     const bool online = s.conn == mp::Conn::Online, connecting = s.conn == mp::Conn::Connecting;
+    if (v.layout.native) DrawPageTitle(online ? (fr ? "Salons" : "Rooms") : v.local ? "Local" : fr ? "En ligne" : "Online");
+    if (v.layout.opacity <= 0) return action;
+    Ctx c = BeginScreen("##md_connect", v.layout.native);
+    const bool header = !v.layout.native || Spr(c, set::SongSelect, "HEADER", 0, 0);
 
     // ---- header: you (picture + name), connection state on the right ----
     {
@@ -1333,7 +1423,11 @@ ConnectAction DrawConnectScene(const mp::State& s, ConnectView& v)
         Style st;
         st.px = 44;
         st.color = White;
+        if (!header) st.outline = Shadow;
+        c.dl->PushClipRect(c.P(150,0),c.P(930,120),true);
         Text(c, 160, 32, v.name->empty() ? (fr ? "Votre nom" : "Your name") : v.name->c_str(), st);
+        c.dl->PopClipRect();
+        c.dl->PushClipRect(c.P(940,0),c.P(1920,128),true);
         st.font = Font::Thin;
         st.px = 30;
         st.spacing = 1;
@@ -1351,12 +1445,20 @@ ConnectAction DrawConnectScene(const mp::State& s, ConnectView& v)
         st.px = 24;
         st.color = IM_COL32(190, 198, 212, 255);
         Text(c, 1880 - TextW(st, ver.c_str()), 86, ver.c_str(), st);
+        c.dl->PopClipRect();
     }
 
-    const float top = 170, cardH = 640;
+    int firstVertex = c.dl->VtxBuffer.Size;
+    const float top = menu::JoinPanel.y, cardH = menu::JoinPanel.h;
+    constexpr float shortcut = 365, primary = 470, upper = 395, lower = 500;
+    auto button = [&](Controls::Slot slot, Card panel, float y, const char* caption, bool enabled = true) {
+        return ConnectionButton(c, v.layout, v.actions, slot, panel, y, caption, enabled);
+    };
     if (!online) {
         // ---- join: name + server, one button ----
-        Card card = DrawCard(c, 80, top, 860, cardH, false, v.local ? (fr ? "Réseau local" : "Local network") : (fr ? "En ligne" : "Online"));
+        const Card card = menu::JoinPanel;
+        const char* mode = v.local ? (fr ? "Réseau local" : "Local network") : (fr ? "En ligne" : "Online");
+        ConnectionCard(c, v.layout, card, false, v.layout.native ? (fr ? "Rejoindre une partie" : "Join a game") : mode);
         FieldResult name = Field(c, card.x + 40, card.y + 150, 780, fr ? "Nom" : "Name", connecting ? nullptr : v.name, v.name->c_str(),
             fr ? "Votre nom" : "type a name", 25, 101);
         FieldResult server = Field(c, card.x + 40, card.y + 260, 780, fr ? "Serveur" : "Server", connecting ? nullptr : v.server,
@@ -1365,16 +1467,16 @@ ConnectAction DrawConnectScene(const mp::State& s, ConnectView& v)
             action = ConnectAction::Save;
         if (!connecting && !v.rejoinRoom.empty()) {
             std::string label = (fr ? "Rejoindre " : "Rejoin ") + v.rejoinRoom;
-            if (SmallButton(c, card.x + 50, card.y + 372, label.c_str(), 112))
+            if (button(Controls::Rejoin, card, shortcut, label.c_str()))
                 action = ConnectAction::Rejoin;
         }
-        if (StartButton(c, card.x + (card.w - 530) / 2, card.y + cardH - 170, connecting ? "..." : (fr ? "Rejoindre" : "Join"), nullptr,
-                !connecting, 104) || name.enter || server.enter)
-            if (!connecting)
-                action = ConnectAction::Connect;
+        bool join = button(Controls::Join, card, primary, connecting ? "..." : (fr ? "Rejoindre" : "Join"), !connecting);
+        if (!connecting && (join || name.enter || server.enter))
+            action = ConnectAction::Connect;
     } else {
         // ---- the server's rooms: click one to join, or make a new one ----
-        Card card = DrawCard(c, 80, top, 860, cardH, false, fr ? "Salons" : "Rooms");
+        const Card card = menu::JoinPanel;
+        ConnectionCard(c, v.layout, card, false, fr ? "Salons" : "Rooms");
         Style count;
         count.font = Font::Thin;
         count.px = 28;
@@ -1383,7 +1485,7 @@ ConnectAction DrawConnectScene(const mp::State& s, ConnectView& v)
         char n[32];
         snprintf(n, sizeof(n), fr ? "%d" : "%d open", (int)s.rooms.size());
         Text(c, card.x + card.w - 44 - TextW(count, n), card.y + 70, n, count);
-        float ry = card.y + 140;
+        float ry = card.y + 122;
         if (s.rooms.empty()) {
             Style st;
             st.font = Font::Thin;
@@ -1408,16 +1510,16 @@ ConnectAction DrawConnectScene(const mp::State& s, ConnectView& v)
             }
             ry += 88;
         }
-        float by = card.y + cardH - 170;
-        if (StartButton(c, card.x + 40, by, fr ? "Créer un salon" : "Create room", nullptr, true, 110))
+        if (button(Controls::CreateRoom, card, upper, fr ? "Créer un salon" : "Create room"))
             action = ConnectAction::CreateRoom;
-        if (SmallButton(c, card.x + 40 + 530 + 40, by + 12, fr ? "Quitter" : "Disconnect", 111))
+        if (button(Controls::Disconnect, card, lower, fr ? "Quitter" : "Disconnect"))
             action = ConnectAction::Disconnect;
     }
 
     // ---- host: one button, then the address to share while it runs ----
     {
-        Card card = DrawCard(c, 980, top, 860, cardH, true, fr ? "Héberger une partie" : "Host a game");
+        const Card card = menu::HostPanel;
+        ConnectionCard(c, v.layout, card, true, fr ? "Héberger une partie" : "Host a game");
         Style st;
         st.font = Font::Thin;
         st.px = 30;
@@ -1426,9 +1528,9 @@ ConnectAction DrawConnectScene(const mp::State& s, ConnectView& v)
         if (v.hostPhase == ConnectView::HostPhase::Ready) {
             Text(c, card.x + 50, card.y + 150, fr ? "Adresse à partager avec vos amis" : "Share this address with friends", st);
             Field(c, card.x + 40, card.y + 200, 780, fr ? "Adresse" : "Address", nullptr, v.hostUrl.c_str(), "", 0, 105);
-            if (SmallButton(c, card.x + 40, card.y + 310, v.copied ? (fr ? "Copié !" : "Copied!") : (fr ? "Copier" : "Copy"), 106))
+            if (button(Controls::Copy, card, upper, v.copied ? (fr ? "Copié !" : "Copied!") : (fr ? "Copier" : "Copy")))
                 action = ConnectAction::CopyAddress;
-            if (SmallButton(c, card.x + 40 + 220, card.y + 310, fr ? "Arrêter le serveur" : "Stop hosting", 107))
+            if (button(Controls::Stop, card, lower, fr ? "Arrêter le serveur" : "Stop hosting"))
                 action = ConnectAction::StopHosting;
         } else {
             if (v.hostPhase == ConnectView::HostPhase::Busy) {
@@ -1443,13 +1545,14 @@ ConnectAction DrawConnectScene(const mp::State& s, ConnectView& v)
             }
             if (v.hostPhase == ConnectView::HostPhase::Failed)
                 StatusLine(c, card.x + 50, card.y + 260, v.hostMessage, IM_COL32(255, 120, 120, 255));
-            const char* label = v.hostPhase == ConnectView::HostPhase::Busy ? "Starting..."
+            const char* label = v.hostPhase == ConnectView::HostPhase::Busy ? (fr ? "Démarrage..." : "Starting...")
                 : fr ? "Héberger" : v.permanent ? "Host (my address)" : "Host a server";
             bool busy = v.hostPhase == ConnectView::HostPhase::Busy;
-            if (!online && !connecting && StartButton(c, card.x + (card.w - 530) / 2, card.y + cardH - 170, label, nullptr, !busy, 108) && !busy)
-                action = ConnectAction::Host;
-            if (!v.local && !busy && SmallButton(c, card.x + 50, card.y + cardH - 260, fr ? "Adresse permanente..." : "Permanent address...", 109))
+            if (!v.local && !busy && button(Controls::AddressSetup, card, shortcut,
+                    fr ? "Adresse permanente..." : "Permanent address..."))
                 action = ConnectAction::AddressSetup;
+            if (!online && !connecting && button(Controls::Host, card, primary, label, !busy) && !busy)
+                action = ConnectAction::Host;
         }
     }
 
@@ -1461,12 +1564,14 @@ ConnectAction DrawConnectScene(const mp::State& s, ConnectView& v)
     else if (!v.notice.empty())
         StatusLine(c, 110, top + cardH + 40, v.notice, IM_COL32(255, 200, 120, 255));
 
-    if (online)
-        Footer(c, fr, { { "Esc", fr ? "Retour" : "Back" }, { fr ? "Entrée" : "Enter", fr ? "Valider" : "Select" } });
-    else
-        Footer(c, fr, { { "Esc", fr ? "Retour" : "Back" }, { "Tab", fr ? "Champ suivant" : "Next field" },
-            { fr ? "Entrée" : "Enter", fr ? "Valider" : "Select" } });
-    ImGui::End();
+    if (!v.layout.native) {
+        if (online)
+            Footer(c, fr, { { "Esc", fr ? "Retour" : "Back" }, { fr ? "Entrée" : "Enter", fr ? "Valider" : "Select" } });
+        else
+            Footer(c, fr, { { "Esc", fr ? "Retour" : "Back" }, { "Tab", fr ? "Champ suivant" : "Next field" },
+                { fr ? "Entrée" : "Enter", fr ? "Valider" : "Select" } });
+    }
+    EndConnection(c, firstVertex, v.layout.opacity);
     return action;
 }
 
