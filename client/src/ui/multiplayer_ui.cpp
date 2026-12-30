@@ -686,6 +686,7 @@ static void DrawScreens(bool* open)
         RoomView view;
         view.layout = layout;
         view.options = s_roomOptions;
+        view.back = back;
         view.french = fr;
         view.mainMenu = menu::Active();
         if (!view.mainMenu) view.status = RoomStatus(s, view.statusTone);
@@ -725,6 +726,10 @@ static void DrawScreens(bool* open)
         view.inviteCopied = GetTickCount() - s_inviteCopiedAt < 1500;
         RoomAction a = DrawRoomScene(s, view);
         menu::SetConnectionActions(view.actions);
+        if (a.kind == RoomAction::DismissPlayerMenu) {
+            if (!cancel) launch::PlayGameSound("se_ft_sys_cansel_01");
+            return;
+        }
         if (cancel) {
             if (s_roomOptions) s_roomOptions = false;
             else *open = false;

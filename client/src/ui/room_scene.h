@@ -19,7 +19,7 @@ void LoadMenuFonts(Fonts& fonts, float screenHeight);
 struct RoomView {
     menu::ConnectionLayout layout;
     menu::ConnectionActions actions;
-    bool options = false, optionMoved = false;
+    bool options = false, optionMoved = false, back = false;
     bool french = false, mainMenu = false;
     std::string status; // the round's state in a line (who's missing the song, waiting for N players...)
     enum class Tone { Normal, Good, Bad } statusTone = Tone::Normal;
@@ -49,7 +49,7 @@ unsigned int DifficultyColor(int difficulty);
 
 struct RoomAction {
     enum Kind { None, ToggleReady, PickSong, Leave, GiveHost, Kick, Chat, ToggleBot, ToggleOutfits, ToggleLeaderboard, ToggleGaps, ToggleBrowseSounds, ToggleMode,
-        CopyInvite, Options } kind = None;
+        CopyInvite, Options, DismissPlayerMenu } kind = None;
     int player = -1;  // GiveHost, Kick
     std::string text; // Chat
 };

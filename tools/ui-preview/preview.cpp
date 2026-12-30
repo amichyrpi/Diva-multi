@@ -226,7 +226,7 @@ int main(int argc, char** argv)
         fprintf(stderr, "can't load the sprite pack in %s\n", argv[5]);
 
     // Frame 0..59 settled, then swap; capture settled (frame 59) and ~0.15 s into the swap (frame 69).
-    for (int frame = 0; frame < (roomMode ? 81 : 70); frame++) {
+    for (int frame = 0; frame < (roomMode ? 160 : 70); frame++) {
         io.DeltaTime = 1.0f / 60.0f;
         // Room: the mouse rests on the second player (hover look), then on the start button.
         float k = (float)bgH / 1080.0f, ox = (bgW - 1920 * k) / 2;
@@ -268,6 +268,31 @@ int main(int argc, char** argv)
             if (nativeRoom) {
                 if (frame == 70) io.NavInputs[ImGuiNavInput_DpadUp] = 1;
                 if (frame == 72 || frame == 79) io.NavInputs[ImGuiNavInput_Activate] = 1;
+            }
+            // After one notch of scrolling, the bot is the first visible player.
+            if (frame >= 81) {
+                io.MousePos = ImVec2(ox+400*k,(frame >= 135 && frame <= 140 ? 645 : 200)*k);
+                io.MouseDown[1] = frame == 83 || frame == 92 || frame == 100 || frame == 108 ||
+                    frame == 115 || frame == 127 || frame == 135 || frame == 144 || frame == 152;
+                if (!guest) {
+                    // Hover a row, cross a gap and leave the pointer on a
+                    // non-interactive area. The highlight must stay put.
+                    if (frame == 85 || frame == 146) io.MousePos = ImVec2(ox+700*k,263*k);
+                    if (frame == 86 || frame == 87 || frame == 147) io.MousePos = ImVec2(ox+700*k,293*k);
+                    if (frame == 154) io.MousePos = ImVec2(ox+700*k,323*k);
+                    if (frame == 155) io.MousePos = ImVec2(ox+700*k,200*k);
+                    if (frame == 149 || frame == 157) {
+                        if (nativeRoom) io.NavInputs[ImGuiNavInput_Activate] = 1;
+                        else io.KeysDown[VK_RETURN] = true;
+                    }
+                    click(88,700,263); // transfer
+                    click(96,700,323); // kick
+                    click(104,700,400); // back
+                    click(118,700,263); // disabled while reconnecting
+                    io.KeysDown['T'] = frame == 121;
+                    if (frame == 140 && nativeRoom) io.NavInputs[ImGuiNavInput_Activate] = 1;
+                    if (!nativeRoom) click(139,700,802); // bottom row, clamped above footer
+                }
             }
         }
         if (connectMode)
@@ -438,6 +463,10 @@ int main(int argc, char** argv)
                 view.songHint = "Choisissez une chanson";
                 view.inviteUrl = "wss://example.test";
             }
+            view.back = frame == 112;
+            if (frame >= 115 && frame <= 123) state.players[1].away = true;
+            if (frame == 124) state.players.erase(state.players.begin()+1);
+            if (frame == 131) state.hostId = 3;
             auto a = md::ui::DrawRoomScene(state, view);
             auto expected = frame == 12 ? A::Chat : frame == 17 && !guest ? A::CopyInvite
                 : frame == 24 ? A::Leave : frame == 31 && !guest ? A::ToggleBot
@@ -445,14 +474,29 @@ int main(int argc, char** argv)
                 : frame == 61 ? A::Options : frame == 66 ? (guest ? A::ToggleOutfits : A::ToggleMode)
                 : frame == 68 ? (guest ? A::ToggleLeaderboard : A::ToggleOutfits)
                 : nativeRoom && frame == 72 ? (guest ? A::ToggleOutfits : A::ToggleMode)
-                : nativeRoom && frame == 79 ? A::Options : A::None;
+                : nativeRoom && frame == 79 ? A::Options
+                : guest ? A::None : frame == 89 || frame == 149 ? A::GiveHost : frame == 97 || frame == 157 ? A::Kick
+                : frame == 105 || frame == 112 || frame == 124 || frame == 131 || frame == 140 ? A::DismissPlayerMenu : A::None;
+            if (frame >= 81) {
+                bool popup = !guest && ((frame >= 83 && frame < 89) || (frame >= 92 && frame < 97)
+                    || (frame >= 100 && frame < 105) || (frame >= 108 && frame < 112)
+                    || (frame >= 115 && frame < 124) || (frame >= 127 && frame < 131)
+                    || (frame >= 135 && frame < 140) || (frame >= 144 && frame < 149)
+                    || (frame >= 152 && frame < 157));
+                if (ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopup) != popup || (popup && io.WantTextInput)
+                    || (!guest && (frame == 86 || frame == 147 || frame == 155) && view.optionMoved)
+                    || ((a.kind == A::GiveHost || a.kind == A::Kick) && a.player != 2)) {
+                    fprintf(stderr, "player popup failed at %d, action %d player %d\n",frame,a.kind,a.player);
+                    return 20;
+                }
+            }
             const auto& plates = view.actions.plates;
             if (a.kind != expected || (a.kind == A::Chat && a.text != std::string(180,'a'))
                 || (nativeRoom && frame == 59 && !plates[C::Settings].focused)
                 || (view.options && io.WantTextInput)
                 || (frame == 62 && !plates[guest ? C::Outfits : C::Rules].focused)
                 || !plates[C::Leave].width || !plates[C::Settings].width
-                || bool(plates[C::Invite].width) != !guest || bool(plates[C::Bot].width) != !guest
+                || bool(plates[C::Invite].width) != !guest || bool(plates[C::Bot].width) != (state.hostId == state.myId)
                 || !plates[C::Song].width || bool(plates[C::Rules].width) != (view.options && !guest)) {
                 fprintf(stderr, "lobby action failed at %d, got %d expected %d\n", frame, a.kind, expected);
                 return 14;
@@ -483,7 +527,8 @@ int main(int argc, char** argv)
         }
         ImGui::Render();
 
-        if (mode != "fade" && frame != 59 && frame != 69)
+        const bool playerPopup = roomMode && !guest && frame == 87;
+        if (mode != "fade" && frame != 59 && frame != 69 && !playerPopup)
             continue;
         float clear[4] = { 0, 0, 0, 1 };
         ctx->ClearRenderTargetView(rtv, clear);
@@ -524,7 +569,7 @@ int main(int argc, char** argv)
             }
         }
         if (mode == "footer" || native) {
-            unsigned char expected = frame < 60 ? 0 : nativeRoom ? 90 : 255;
+            unsigned char expected = frame < 60 ? 0 : nativeRoom && !playerPopup ? 90 : 255;
             if (nativeRoom) {
                 // Both sides of the footer boundary must show the same engine
                 // backdrop. Only the options dimmer may change these pixels.
@@ -610,6 +655,33 @@ int main(int argc, char** argv)
                                    : testMode ? (frame == 59 ? "\\test.png" : "\\test_2.png")
                                    : roomMode ? (frame == 59 ? "\\room.png" : "\\room_2.png")
                                               : (frame == 59 ? "\\leaderboard.png" : "\\leaderboard_swap.png"));
+        if (playerPopup) {
+            // On the gap frame Give Host stays cyan and Kick stays white.
+            // Both labels are centred and the right ends are clear of selectors.
+            for (int row = 0; row < 2 && ox >= 0; ++row) {
+                const int left = 346 + 76 + row*20, top = 136 + 102 + row*60;
+                int ink = 0;
+                for (int y = int((top+12)*k); y < int((top+32)*k); ++y) {
+                    auto* pixels = static_cast<unsigned char*>(map.pData) + y*map.RowPitch;
+                    for (int x = int(ox+(left+231)*k); x < int(ox+(left+301)*k); ++x) {
+                        auto* p = pixels + 4*x;
+                        if (row ? p[0] < 195 && p[2] < 200 : p[0] > 225 && p[1] > 225) ++ink;
+                    }
+                    for (int dx : {360,414,480,510}) {
+                        auto* p = pixels + 4*int(ox+(left+dx)*k);
+                        if (row ? p[0] < 212 : p[1] < p[0]+45) {
+                            fprintf(stderr,"unexpected player menu selector or lost focus in row %d\n",row);
+                            return 22;
+                        }
+                    }
+                }
+                if (ink < 20*k*k) {
+                    fprintf(stderr,"missing centred player action in row %d\n",row);
+                    return 21;
+                }
+            }
+            out = outDir + "\\" + mode + "_player.png";
+        }
         stbi_write_png(out.c_str(), bgW, bgH, 4, map.pData, (int)map.RowPitch);
         ctx->Unmap(staging, 0);
         printf("wrote %s\n", out.c_str());

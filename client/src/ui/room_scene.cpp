@@ -865,47 +865,146 @@ bool RoomRow(const Ctx& c, const mp::RoomInfo& r, float x, float y, float w, int
     return hit.clicked;
 }
 
-// Right-click menu of a player row (host only): our plate buttons in a small ImGui popup above the screen.
-void PlayerMenu(const Ctx& c, const mp::State& s, int& menuPlayer, RoomAction& action, bool fr)
+// The song-select start window is 720x370. Its rows follow the left edge
+// of the slanted frame. Keep the hit targets fixed as the cursor expands.
+void PlayerWindow(const Ctx& c)
 {
-    ImGui::PushStyleColor(ImGuiCol_PopupBg, 0);
-    ImGui::PushStyleColor(ImGuiCol_Border, 0);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-    if (ImGui::BeginPopup("##playermenu")) {
-        const mp::Player* p = nullptr;
-        for (const mp::Player& q : s.players)
-            if (q.id == menuPlayer)
-                p = &q;
-        ImVec2 at = ImGui::GetWindowPos();
-        Ctx m{ ImGui::GetWindowDrawList(), c.o, c.s };
-        float x = (at.x - c.o.x) / c.s, y = (at.y - c.o.y) / c.s;
-        if (!p) {
-            ImGui::CloseCurrentPopup();
+    if (Spr(c, set::SongSelect, "STARTSETTING_WINDOW", 0, 0)) return;
+    // The F8 screen can open before the song-select set has loaded.
+    auto panel = [&](float inset, ImU32 color) {
+        c.dl->AddQuadFilled(c.P(4+inset,4+inset), c.P(614-inset,4+inset),
+            c.P(716-inset,360-inset), c.P(106+inset,360-inset), color);
+    };
+    panel(0, IM_COL32(0,204,205,245));
+    panel(12, IM_COL32(7,91,96,235));
+}
+
+// STARTSETTING_BASE has the value box and arrows baked into the texture.
+// Use the game's plain menu plate for the player header and both actions.
+void PlayerPlate(const Ctx& c, float x, float y, bool selected)
+{
+    if (auto* sp = sprites::Find(set::Common, selected ? "MENU_BASE_SEL" : "MENU_BASE"))
+        sprites::Draw(c.dl, *sp, c.P(x,y), c.P(x+532,y+50));
+    else
+        c.dl->AddRectFilled(c.P(x,y),c.P(x+532,y+46),selected ? TealDark : White);
+    if (selected) {
+        if (auto* cursor = sprites::Find(set::Common, "MENU_BASE_CURSOL")) {
+            float pulse = .8f + .2f*std::sin((float)ImGui::GetTime()*5);
+            sprites::Draw(c.dl, *cursor, c.P(x-4,y-2), c.P(x+536,y+52), Alpha(White,pulse));
+        }
+    }
+}
+
+int MenuStep()
+{
+    auto repeat = [](ImGuiNavInput key) { return ImGui::IsNavInputTest(key, ImGuiInputReadMode_Repeat); };
+    const float wheel = ImGui::GetIO().MouseWheel;
+    if (ImGui::IsKeyPressed(VK_UP) || repeat(ImGuiNavInput_DpadUp) || repeat(ImGuiNavInput_LStickUp) || wheel > 0) return -1;
+    if (ImGui::IsKeyPressed(VK_DOWN) || repeat(ImGuiNavInput_DpadDown) || repeat(ImGuiNavInput_LStickDown) || wheel < 0) return 1;
+    return 0;
+}
+
+RoomAction::Kind PlayerControls(const Ctx& c, const mp::State& s, const mp::Player& p, RoomView& view)
+{
+    const bool fr = view.french;
+    PlayerWindow(c);
+    PlayerPlate(c,58,42,false);
+    const char* status = StatusText(s,p,fr);
+    Style info{Font::Thin,25,InkSoft,0,0,1};
+    const float statusX = 560-TextW(info,status);
+    Picture(c,p,88,47,34,1);
+    Style name{Font::Bold,28,InkSoft,0,0,1};
+    while (name.px > 20 && TextW(name,p.name.c_str()) > statusX-154) --name.px;
+    c.dl->PushClipRect(c.P(132,42),c.P(statusX-18,88),true);
+    Text(c,134,63-name.px/2,p.name.c_str(),name);
+    c.dl->PopClipRect();
+    Text(c,statusX,63-info.px/2,status,info);
+
+    // Each opening starts on Back. Gaps, the player header and the area
+    // outside the popup leave the last actionable row selected.
+    const menu::Panel rows[] = {{76,102,532,50}, {96,162,532,50}, {116,222,530,84}};
+    constexpr RoomAction::Kind actions[] = {RoomAction::GiveHost, RoomAction::Kick, RoomAction::DismissPlayerMenu};
+    constexpr int back = 2;
+    const int first = p.away ? 1 : 0;
+    const bool opening = ImGui::IsWindowAppearing();
+    int& selected = *ImGui::GetStateStorage()->GetIntRef(ImGui::GetID("##selection"),back);
+    if (opening || selected < first) selected = back;
+    const int previous = selected;
+    if (!opening) {
+        const int count = 3-first;
+        selected = first + (selected-first+count+MenuStep())%count;
+    }
+    const auto delta = ImGui::GetIO().MouseDelta;
+    const bool pointing = !opening && (delta.x || delta.y || ImGui::IsMouseClicked(0));
+    RoomAction::Kind result = RoomAction::None;
+    for (int i = first; i <= back; ++i) {
+        const auto [x,y,w,h] = rows[i];
+        ImGui::SetCursorScreenPos(c.P(x,y));
+        ImGui::PushID(i);
+        if (ImGui::InvisibleButton("##playerAction",{w*c.s,h*c.s})) result = actions[i];
+        if (pointing && ImGui::IsItemHovered()) selected = i;
+        ImGui::PopID();
+    }
+    view.optionMoved = selected != previous;
+    if (!opening && (ImGui::IsKeyPressed(VK_RETURN,false) ||
+        ImGui::IsNavInputTest(ImGuiNavInput_Activate,ImGuiInputReadMode_Pressed)))
+        result = actions[selected];
+
+    const char* captions[] = {fr ? "Céder le salon" : "Give host", fr ? "Exclure" : "Kick"};
+    for (int i = 0; i < back; ++i) {
+        const auto [x,y,w,h] = rows[i];
+        const bool lit = selected == i, enabled = i >= first;
+        PlayerPlate(c,x,y,lit);
+        Style text{Font::Bold,27,lit ? White : enabled ? MenuIdle : Alpha(MenuIdle,.6f),0,0,1.5f};
+        Text(c,x+(w-TextW(text,captions[i]))/2,y+7,captions[i],text);
+    }
+    const bool lit = selected == back;
+    if (!Spr(c,set::SongSelect,lit ? "STARTSETTING_START_BTN_SEL" : "STARTSETTING_START_BTN",
+        lit ? 102.f : 116.f,lit ? 220.f : 222.f)) {
+        c.dl->AddRectFilled(c.P(116,222),c.P(646,306),lit ? IM_COL32(0,191,197,255) : White);
+    }
+    if (lit) {
+        float pulse = .85f + .15f*std::sin((float)ImGui::GetTime()*5);
+        Spr(c,set::SongSelect,"STARTSETTING_STARTBTN_CURSOL",98,220,1,Alpha(White,pulse));
+    }
+    MenuText(c,GetFonts().menuLabel,381,258,fr ? "Retour" : "Back",48,Align::Center,lit ? White : MenuIdle,
+        lit ? IM_COL32(0,155,162,255) : 0,lit ? IM_COL32(8,92,99,255) : 0,lit ? IM_COL32(0,144,151,255) : 0);
+    return result;
+}
+
+void PlayerMenu(const Ctx& c, const mp::State& s, int& menuPlayer, RoomAction& action, RoomView& view)
+{
+    if (menuPlayer < 0) return;
+    // ImGui can already have dismissed the popup during NewFrame on pad B.
+    if (view.back) action = {RoomAction::DismissPlayerMenu};
+    const auto mouse = ImGui::GetMousePos();
+    float x = std::clamp((mouse.x-c.o.x)/c.s-54,12.f,1188.f);
+    float y = std::clamp((mouse.y-c.o.y)/c.s-64,116.f,540.f);
+    ImGui::SetNextWindowPos(c.P(x,y),ImGuiCond_Appearing);
+    ImGui::SetNextWindowSize({720*c.s,370*c.s});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0,0));
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 0);
+    if (ImGui::BeginPopup("##playermenu", ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoMove |
+        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+        const auto player = std::find_if(s.players.begin(),s.players.end(),
+            [&](const mp::Player& p) { return p.id == menuPlayer; });
+        if (player == s.players.end() || s.hostId != s.myId || menuPlayer == s.myId || view.back ||
+            (!ImGui::IsWindowAppearing() && ImGui::IsMouseClicked(1))) {
+            action = {RoomAction::DismissPlayerMenu};
         } else {
-            m.dl->AddRectFilled(m.P(x, y), m.P(x + 300, y + 186), IM_COL32(20, 30, 50, 225), 12 * c.s);
-            Style st;
-            st.font = Font::Thin;
-            st.px = 26;
-            st.spacing = 1;
-            st.color = IM_COL32(200, 215, 230, 255);
-            Text(m, x + 22, y + 14, p->name.c_str(), st);
-            if (!p->away && SmallButton(m, x + 18, y + 50, fr ? "Céder le salon" : "Give host", 201)) {
-                action = { RoomAction::GiveHost, p->id };
-                ImGui::CloseCurrentPopup();
-            }
-            if (SmallButton(m, x + 18, y + 116, fr ? "Exclure" : "Kick", 202)) {
-                action = { RoomAction::Kick, p->id };
-                ImGui::CloseCurrentPopup();
-            }
-            ImGui::SetCursorScreenPos(m.P(x + 300, y + 186)); // the popup's size
-            ImGui::Dummy(ImVec2(1, 1));
+            Ctx popup{ImGui::GetWindowDrawList(), ImGui::GetWindowPos(), c.s};
+            auto selected = PlayerControls(popup,s,*player,view);
+            if (selected != RoomAction::None) action = {selected,menuPlayer};
+        }
+        if (action.kind != RoomAction::None) {
+            menuPlayer = -1;
+            ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
     } else {
         menuPlayer = -1;
     }
-    ImGui::PopStyleVar();
-    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(2);
 }
 
 } // namespace
@@ -1267,12 +1366,8 @@ static void LobbySettings(const Ctx& c, RoomView& view, RoomAction& action)
     if (opening || selected >= count) selected = 0;
     const int previous = selected;
     const auto& io = ImGui::GetIO();
-    auto repeat = [](ImGuiNavInput key) { return ImGui::IsNavInputTest(key, ImGuiInputReadMode_Repeat); };
     if (!opening) {
-        if (ImGui::IsKeyPressed(VK_UP) || repeat(ImGuiNavInput_DpadUp) || repeat(ImGuiNavInput_LStickUp) || io.MouseWheel > 0)
-            selected = (selected+count-1)%count;
-        if (ImGui::IsKeyPressed(VK_DOWN) || repeat(ImGuiNavInput_DpadDown) || repeat(ImGuiNavInput_LStickDown) || io.MouseWheel < 0)
-            selected = (selected+1)%count;
+        selected = (selected+count+MenuStep())%count;
         if (io.MouseDelta.x || io.MouseDelta.y || ImGui::IsMouseClicked(0)) {
             for (int i = 0; i < count; ++i) {
                 float y = top + 146*i;
@@ -1385,7 +1480,7 @@ static void LobbyChat(const Ctx& c, const mp::State& s, RoomView& view, RoomActi
     // T starts typing; Enter again sends (an empty line just stops typing).
     static std::string s_chat;
     static bool s_keepTyping = false; // a line was just sent: the box stays open for the next one
-    if (!view.options && (s_keepTyping || (!ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed('T', false))))
+    if (!view.options && !ImGui::IsPopupOpen("##playermenu") && (s_keepTyping || (!ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed('T', false))))
         ImGui::SetKeyboardFocusHere();
     s_keepTyping = false;
     ImGui::SetCursorScreenPos(c.P(56, bottom - 50));
@@ -1468,6 +1563,7 @@ RoomAction DrawRoomScene(const mp::State& s, RoomView& view)
         action = {RoomAction::Leave};
 
     static int menuPlayer = -1;
+    if (ImGui::IsWindowAppearing()) menuPlayer = -1;
     LobbyPlayers(c,s,view,menuPlayer);
     SongCard(c,view);
     if (host) {
@@ -1491,7 +1587,7 @@ RoomAction DrawRoomScene(const mp::State& s, RoomView& view)
         action = {host || view.mainMenu ? RoomAction::PickSong : RoomAction::ToggleReady};
     if (!view.options) ImGui::SetItemDefaultFocus();
     LobbyChat(c,s,view,action);
-    if (!view.options) PlayerMenu(c,s,menuPlayer,action,fr);
+    if (!view.options) PlayerMenu(c,s,menuPlayer,action,view);
     ImGui::EndDisabled();
     ImGui::PopStyleVar();
     if (!view.layout.native)
