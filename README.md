@@ -1,6 +1,6 @@
-# MultiDiva2
+# MultiDiva
 
-Online multiplayer for **Hatsune Miku: Project DIVA Mega Mix+** (Steam), in the spirit of osu! multiplayer lobbies.
+Play **Hatsune Miku: Project DIVA Mega Mix+** (Steam) with friends in project sekai-style lobbies. Play online or connect separate PCs over a local network (LAN).
 
 Join a room with friends, nominate songs together and pick your own difficulty. Everyone starts at the same moment. You get a live leaderboard while you play and shared results at the end.
 
