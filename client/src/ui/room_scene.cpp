@@ -204,7 +204,7 @@ ImU32 BarColor(const mp::State& s, const mp::Player& p)
         return IM_COL32(168, 14, 234, 255);
     if (p.id == s.hostId)
         return IM_COL32(216, 152, 0, 255);
-    return p.ready ? IM_COL32(25, 180, 6, 255) : 0;
+    return (s.voteEnabled || p.ready) ? IM_COL32(25, 180, 6, 255) : 0;
 }
 
 // Inner layout of a bar (normal and selected sprites), in that sprite's pixels.
@@ -242,6 +242,7 @@ const char* StatusText(const mp::State& s, const mp::Player& p, bool french)
         if (p.missing) return "Titre manquant";
         if (p.playing) return "En jeu";
         if (p.id == s.hostId) return "Hôte";
+        if (s.voteEnabled) return "Dans le salon";
         return p.ready ? "Prêt" : "Pas prêt";
     }
     if (p.away)
@@ -252,6 +253,7 @@ const char* StatusText(const mp::State& s, const mp::Player& p, bool french)
         return s.roomState == "playing" ? "Playing" : "Song in progress";
     if (p.id == s.hostId)
         return "Host";
+    if (s.voteEnabled) return "In lobby";
     return p.ready ? "Ready" : "Not ready";
 }
 
@@ -422,13 +424,14 @@ bool StartButton(const Ctx& c, float x, float y, const char* label, const char* 
 // The native lobby draws the mirrored art in the game's background pass,
 // before its translucent footer. Only draw it here for standalone screens
 // or if the game's common background layer wasn't available this frame.
-void DrawBackdrop(const Ctx& c, bool native, bool hasArt)
+void DrawBackdrop(const Ctx& c, const menu::ConnectionLayout* lobby = nullptr)
 {
+    const bool native = lobby && lobby->native;
     auto* dl = c.dl;
     const auto* vp = ImGui::GetMainViewport();
     ImVec2 o = vp->Pos, e(o.x + vp->Size.x, o.y + vp->Size.y);
     if (native) e.y = c.P(0,920).y;
-    if (!hasArt) {
+    if (!native || !lobby->lobbyBackdrop) {
         dl->PushClipRect(o, e, true);
         dl->AddRectFilled(o, e, IM_COL32(60, 190, 210, 255));
         if (auto* bg = sprites::Find(set::Common, "LOADING_BG_01"))
@@ -438,16 +441,16 @@ void DrawBackdrop(const Ctx& c, bool native, bool hasArt)
     // Fade the readability wash out before the footer so the image
     // stays continuous across the scrolling help and key prompt strips.
     const float right = o.x + vp->Size.x * .62f;
-    const float fade = native ? c.P(0,760).y : e.y;
+    const float fade = lobby ? c.P(0,760).y : e.y;
     const ImU32 wash = IM_COL32(230,250,252,170), clear = IM_COL32(230,250,252,0);
     dl->AddRectFilledMultiColor(o, {right,fade}, wash,clear,clear,wash);
-    if (native)
-        dl->AddRectFilledMultiColor({o.x,fade}, {right,e.y}, wash,clear,clear,clear);
+    if (lobby)
+        dl->AddRectFilledMultiColor({o.x,fade}, {right,c.P(0,920).y}, wash,clear,clear,clear);
     if (!Spr(c, set::SongSelect, "HEADER", 0, 0))
         dl->AddRectFilled(c.P(0, 0), c.P(1920, 120), IM_COL32(10, 52, 73, 218));
 }
 
-Ctx BeginScreen(const char* id, bool native = false)
+Ctx BeginScreen(const char* id, bool skipBackdrop = false)
 {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(vp->Pos);
@@ -462,7 +465,7 @@ Ctx BeginScreen(const char* id, bool native = false)
     float S = std::min(vp->Size.y / 1080.0f, vp->Size.x / 1920.0f);
     // Keep the 16:9 layout centred on wider screens.
     Ctx c{ dl, ImVec2(vp->Pos.x + (vp->Size.x - 1920 * S) / 2, vp->Pos.y + (vp->Size.y - 1080 * S) / 2), S };
-    if (!native) DrawBackdrop(c, false, false);
+    if (!skipBackdrop) DrawBackdrop(c);
     return c;
 }
 
@@ -635,29 +638,34 @@ void SongCard(const Ctx& c, RoomView& view)
     }
 }
 
-void Footer(const Ctx& c, bool french, std::initializer_list<std::pair<const char*, const char*>> hints)
+void Footer(const Ctx& c, bool french, std::initializer_list<std::pair<const char*, const char*>> hints,
+    bool lobby = false)
 {
-    c.dl->AddRectFilled(c.P(0,1000),c.P(1920,1080),IM_COL32(35,24,51,255));
-    Spr(c, set::MainMenu, "FOOTER_BACK", 0, 1000);
+    if (!lobby) {
+        c.dl->AddRectFilled(c.P(0,1000),c.P(1920,1080),IM_COL32(35,24,51,255));
+        Spr(c, set::MainMenu, "FOOTER_BACK", 0, 1000);
+    }
     // Use the active language's key legends. The three keycap pieces are
     // separate sprites so that e.g. ENTREE and ECHAP can be different widths.
     Style key{ Font::Thin, 26, IM_COL32(60,20,50,255), 0, 0, 1 };
     Style action{ Font::Bold, 30, IM_COL32(240,120,200,255), 0, 0, 1 };
-    float right = 1880, y = 1028;
+    float right = lobby ? 1879.f : 1880.f, y = lobby ? 1029.f : 1028.f;
+    if (lobby) key = {Font::Thin,36,IM_COL32(161,54,132,255),0,0,4};
     for (auto it = hints.end(); it != hints.begin();) {
         auto [name, label] = *--it;
         bool ok = !strcmp(name,"Enter") || !strcmp(name,"Entrée");
         bool back = !strcmp(name,"Esc");
-        // KEYTXT_P_04 means "Choose", so only use the native OK legend here.
-        const auto* legend = ok ? sprites::Find(set::MainMenu,"KEYTXT_P_02") : nullptr;
+        const auto* legend = ok ? sprites::Find(set::MainMenu,"KEYTXT_P_02")
+            : back ? sprites::Find(set::Customization,"KEYTXT_P_01") : nullptr;
         if (legend) {
             right -= legend->size.x;
-            sprites::Draw(c.dl,*legend,c.P(right,y+5),c.P(right+legend->size.x,y+5+legend->size.y));
+            const float top = y + (lobby && back ? 6 : 5);
+            sprites::Draw(c.dl,*legend,c.P(right,top),c.P(right+legend->size.x,top+legend->size.y));
         } else {
             right -= TextW(action,label);
             Text(c,right,y+2,label,action);
         }
-        right -= 12;
+        right -= lobby ? 8 : 12;
         auto& io = ImGui::GetIO();
         bool pad = (io.BackendFlags & ImGuiBackendFlags_HasGamepad) && ImGui::GetCurrentContext()->NavInputSource == ImGuiInputSource_Gamepad;
         if (pad && (ok || back) && Spr(c,set::MainMenu,ok ? "KEYICON_P_BTN_A" : "KEYICON_P_BTN_B",right-40,y-1)) {
@@ -665,16 +673,17 @@ void Footer(const Ctx& c, bool french, std::initializer_list<std::pair<const cha
         } else {
             if (ok) name = french ? "ENTREE" : "ENTER";
             if (back) name = french ? "ECHAP" : "ESC";
-            float width = TextW(key,name)+28;
+            // The keycap sprites have one transparent pixel on each edge.
+            float width = lobby ? 52.f + 16.f * float(strlen(name)) : TextW(key,name)+28;
             right -= width;
             const auto* mid = sprites::Find(set::MainMenu,"KEYBS_P_C");
             if (mid && Spr(c,set::MainMenu,"KEYBS_P_L",right,y) && Spr(c,set::MainMenu,"KEYBS_P_R",right+width-14,y))
                 sprites::Draw(c.dl,*mid,c.P(right+14,y),c.P(right+width-14,y+38));
             else
                 c.dl->AddRectFilled(c.P(right,y),c.P(right+width,y+38),action.color,4*c.s);
-            Text(c,right+14,y+5,name,key);
+            Text(c,right+(width-TextW(key,name))/2,y+(lobby ? 3 : (38-key.px)/2),name,key);
         }
-        right -= 36;
+        right -= lobby ? 16 : 36;
     }
 }
 
@@ -1131,7 +1140,7 @@ void DrawMultiplayerRow(const menu::Row& row, bool french, bool native)
     c.dl->PopClipRect();
 }
 
-static void DrawPageTitle(const char* title)
+static void DrawPageTitle(const char* title, Ctx c = MenuCanvas())
 {
     // Only the flat pink title field contains baked lettering. Sample its
     // blank margin from the active language's sheet. The engine still draws
@@ -1139,7 +1148,6 @@ static void DrawPageTitle(const char* title)
     auto* right = sprites::Find(set::MainMenu, "FOOTER_RIGHT");
     auto* font = GetFonts().menuFooter;
     if (!right || !font) return;
-    Ctx c = MenuCanvas();
     auto blank = *right;
     const float du = (right->uv1.x - right->uv0.x) / 778.f;
     const float dv = (right->uv1.y - right->uv0.y) / 160.f;
@@ -1439,6 +1447,12 @@ constexpr const char* JudgmentText[] = {"COOL","GOOD","SAFE","BAD","MISS","COMBO
 
 // Keep the nine 52px rows and the total strip of win_arcard_slide.
 // The native count and percentage columns become side-by-side player results.
+static std::string ResultName(const mp::FinalResult& row)
+{
+    static const char* charts[] = {"Easy","Normal","Hard","Extreme","EX Extreme"};
+    return unsigned(row.chart)<5 ? row.name+"  /  "+charts[row.chart] : row.name;
+}
+
 void CompareResults(const Ctx& c, const mp::State& s, bool fr)
 {
     for (int i=0; i<9; ++i) ResultRow(c,i,381+52.f*i,52);
@@ -1459,7 +1473,7 @@ void CompareResults(const Ctx& c, const mp::State& s, bool fr)
     for (size_t i=0; i<s.results.size(); ++i) {
         const auto& r = s.results[i];
         float x = s.results.size()==1 ? 1365.f : 1165.f+350*i;
-        const auto name = "#" + std::to_string(r.place) + "  " + r.name;
+        const auto name = "#" + std::to_string(r.place) + "  " + ResultName(r);
         ResultText(c,name,x,407,332,36,r.id == s.myId ? TealDark : ResultInk);
         ResultGrade(c,r,x,459,307,45,fr);
         Completion(c,r.completion,x-(r.completionRecord ? 77 : 0),511,r.completionRecord ? .46f : .52f);
@@ -1488,7 +1502,7 @@ void RankedResults(const Ctx& c, const mp::State& s, bool fr)
         if (self) detail = &r;
         const float cy = y+h/2;
         ResultText(c,std::to_string(r.place),x[0],cy,58,33);
-        ResultText(c,r.name,x[1],cy,250,33,self ? TealDark : ResultInk);
+        ResultText(c,ResultName(r),x[1],cy,250,33,self ? TealDark : ResultInk);
         ResultGrade(c,r,x[2],cy,204,44,fr);
         ResultText(c,std::to_string(r.score),x[3],cy-(r.scoreRecord ? 10 : 0),178,31);
         Completion(c,r.completion,x[4],cy-(r.completionRecord ? 10 : 0),.40f);
@@ -1548,6 +1562,146 @@ unsigned int DifficultyColor(int d)
     case 4: return IM_COL32(205, 120, 255, 255); // extra extreme: purple
     }
     return IM_COL32(255, 255, 255, 255);
+}
+
+static void DrawCover(const Ctx& c, int pv, float x, float y, float side)
+{
+    Spr(c,set::SongSelect,"SONG_JK_SDW",x+10,y+10,side/502,Alpha(White,.8f));
+    if (const auto* art = sprites::Jacket(pv))
+        sprites::Draw(c.dl,*art,c.P(x,y),c.P(x+side,y+side));
+    else if (!Spr(c,set::SongSelect,"SONG_JK_DUMMY",x,y,side/502)
+             && !Spr(c,set::Common,"SONG_JK_DUMMY",x,y,side/502))
+        c.dl->AddRectFilled(c.P(x,y),c.P(x+side,y+side),IM_COL32(92,105,125,255));
+}
+
+static void SelectionBar(const Ctx& c, const std::string& count)
+{
+    if (!Spr(c,set::SongSelect,"HEADER",0,970))
+        c.dl->AddRectFilled(c.P(0,970),c.P(1920,1080),IM_COL32(10,52,73,218));
+    Style players{Font::Thin,34,White};
+    Text(c,1860-TextW(players,count.c_str()),1006,count.c_str(),players);
+}
+
+SelectionAction DrawSelection(const mp::Selection& v, SelectionView& view)
+{
+    const bool fr = view.french, prepare = v.phase=="prepare", songs = v.phase=="songs";
+    const bool spin = v.phase=="spin";
+    const int ms = view.remaining;
+    const auto timer = std::to_string((ms+999)/1000)+" s";
+    const auto count = (fr ? "Joueurs  " : "Players  ")+std::to_string(v.count)+" / "+std::to_string(v.total);
+    const Style heading{Font::Bold,44,White};
+    SelectionAction action{};
+    auto* label = GetFonts().menuLabel;
+    if (prepare || songs) {
+        Ctx c = MenuCanvas();
+        ImGui::SetNextWindowPos(c.P(0,970));
+        ImGui::SetNextWindowSize({1920*c.s,110*c.s});
+        ImGui::Begin("##md_ballot",nullptr,ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove
+            | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoNav);
+        c.dl = ImGui::GetWindowDrawList();
+        c.dl->PushClipRect(c.P(0,970),c.P(1920,1080),false);
+        // The lobby header is translucent. Replace the selector's key
+        // legends behind it with the same backdrop used by the lobby.
+        c.dl->AddRectFilled(c.P(0,970),c.P(1920,1080),IM_COL32(60,190,210,255));
+        if (auto* bg = sprites::Find(set::Common,"LOADING_BG_01"))
+            sprites::Draw(c.dl,*bg,c.P(1920,0),c.P(0,1080));
+        SelectionBar(c,count);
+        Text(c,60,1000,timer.c_str(),heading);
+        if (prepare) {
+            const char* text = !view.inSelector
+                ? (fr ? "Confirmez Jeu de rythme pour rejoindre la sélection." : "Confirm Rhythm Game to enter song select.")
+                : (fr ? "En attente des autres joueurs..." : "Waiting for the other players...");
+            ResultText(c,text,920,1022,1300,44,White);
+        } else {
+            // Start belongs to the game's song settings panel. This strip
+            // only offers a mouse action for players who want to abstain.
+            ResultText(c,view.title,650,1022,910,44,White);
+            Controls controls{};
+            if (MenuButton(c,{},controls,Controls::Leave,{1160,994,405,60},
+                    fr ? "Sans préférence" : "No preference",39,!v.submitted))
+                action.kind = SelectionAction::Pass;
+        }
+        c.dl->PopClipRect();
+        ImGui::End();
+        return action;
+    }
+    if (unsigned(v.winner)>=v.tickets.size()) return action;
+    const auto& chosen = v.tickets[v.winner];
+    Ctx c = BeginScreen("##md_draw");
+    c.dl->PushClipRect(c.P(0,0),c.P(1920,1080),true);
+    Text(c,60,30,spin ? (fr ? "Tirage au sort" : "Song draw")
+        : (fr ? "Difficulté" : "Difficulty"),heading);
+    if (spin) {
+        // Every client uses the same server ticket order and finish position.
+        // Decelerate for four seconds, then hold the winner for one.
+        const int n = int(v.tickets.size());
+        const float t = std::clamp((5000-ms)/4000.f,0.f,1.f);
+        const float pos = 24 - 24*(1-t)*(1-t)*(1-t);
+        const int center = int(std::floor(pos+.5f));
+        const int current = (v.winner + center - 24 + 24*n) % n;
+        for (int j=-3;j<=3;++j) {
+            const auto& ticket = v.tickets[(current+j+n*4)%n];
+            const float dist = center+j-pos, x = 960+dist*502;
+            const float k = std::max(0.f,1-std::abs(dist)), side = 344+158*k;
+            if (x+side/2 < 0 || x-side/2 > 1920) continue;
+            const float l = x-side/2, y = 536-side/2;
+            // With a single nomination the game's own Random jackets fill
+            // the reel, so it doesn't show five copies of the same player.
+            if (n==1 && center+j!=24) {
+                char random[40];
+                snprintf(random,sizeof(random),"SONG_JK_RAND_DUMMY%02d",1+(center+j+6)%6);
+                if (Spr(c,set::SongSelect,random,l,y,side/502)) continue;
+            }
+            DrawCover(c,ticket.pv,l,y,side);
+        }
+        Spr(c,set::SongSelect,"STARTSETTING_ARROW_RIGHT_SEL",621,502);
+        Spr(c,set::SongSelect,"STARTSETTING_ARROW_LEFT_SEL",1223,502);
+        ResultText(c,v.tickets[current].title,960,205,1490,54,White,true);
+        ResultText(c,v.tickets[current].player,960,864,910,44,White,true);
+        action.tick = center;
+    } else {
+        Text(c,1860-TextW(heading,timer.c_str()),30,timer.c_str(),heading);
+        DrawCover(c,chosen.pv,163,208,552);
+        Controls controls{};
+        ActionPlate(c,{},controls,Controls::Song,{46,790,790,91},false);
+        ResultText(c,chosen.title,441,830,704,45);
+        int& cursor = view.cursor;
+        if (unsigned(cursor)>=5 || !v.levels[cursor]) cursor = v.fallback;
+        int step = MenuStep();
+        if (!step) step = view.step;
+        if (!v.submitted && step)
+            for (int n=0;n<5;++n) {
+                cursor = (cursor+step+5)%5;
+                if (v.levels[cursor]) break;
+            }
+        const char* chips[] = {"LV_ESY","LV_NML","LV_HRD","LV_EXT","LV_EXEX"};
+        const char* names[] = {"EASY","NORMAL","HARD","EXTREME","EX EXTREME"};
+        const auto& io = ImGui::GetIO();
+        for (int i=0;i<5;++i) {
+            const float y = 199 + i*143.f;
+            const bool enabled = v.levels[i]!=0;
+            if (enabled && !v.submitted) {
+                auto hit = HitTest(c,1700+i,916,y,862,102);
+                if (hit.clicked || (hit.hovered && (io.MouseDelta.x || io.MouseDelta.y))) cursor = i;
+                if (hit.clicked) action.kind = SelectionAction::Lock;
+            }
+            const bool lit = cursor==i;
+            ActionPlate(c,{},controls,Controls::Play,{916,y,862,102},lit);
+            if (!Spr(c,set::SongSelect,chips[i],990,y+17,1.15f,Alpha(White,enabled ? 1.f : .42f)))
+                MenuText(c,label,1096,y+43,names[i],36,Align::Center,lit ? White : MenuIdle);
+            char stars[24];
+            if (v.levels[i]>0) snprintf(stars,sizeof(stars),"Lv. %.1f",v.levels[i]);
+            else snprintf(stars,sizeof(stars),"%s",enabled ? "Lv. ?" : "--");
+            MenuText(c,label,1610,y+43,stars,47,Align::Center,lit ? White : MenuIdle,0,lit ? TealDark : 0);
+            if (i==v.fallback)
+                ResultText(c,fr ? "Par défaut" : "Default",1352,y+46,212,31,lit ? White : MenuIdle);
+        }
+        if (!v.submitted && view.confirm) action.kind = SelectionAction::Lock;
+        SelectionBar(c,count);
+    }
+    c.dl->PopClipRect();
+    ImGui::End();
+    return action;
 }
 
 static void LobbySettings(const Ctx& c, RoomView& view, RoomAction& action)
@@ -1610,7 +1764,7 @@ static void LobbySettings(const Ctx& c, RoomView& view, RoomAction& action)
 static void LobbyPlayers(const Ctx& c, const mp::State& s, RoomView& view, int& menuPlayer)
 {
     // Leave five full rows above the chat, including cursor clearance.
-    const float scale = view.layout.native ? .9f : 1.f;
+    constexpr float scale = .9f;
     const float step = 122*scale, first = 150, top = 130, bottom = first+step*5+12;
     Ctx list{c.dl, c.o, c.s*scale};
     static float scroll = 0, target = 0;
@@ -1683,7 +1837,7 @@ static std::vector<std::string> ChatRows(const mp::ChatLine& message, const Styl
 static void LobbyChat(const Ctx& c, const mp::State& s, RoomView& view, RoomAction& action)
 {
     auto* dl = c.dl;
-    const float bottom = view.layout.native ? 908.f : 988.f;
+    constexpr float bottom = 908.f;
     dl->AddRectFilled(c.P(40, bottom - 176), c.P(1080, bottom), IM_COL32(20, 30, 50, 150), 14 * c.s);
     Style st;
     st.font = Font::Thin;
@@ -1762,6 +1916,30 @@ static void LobbyChat(const Ctx& c, const mp::State& s, RoomView& view, RoomActi
     }
 }
 
+// After a round the game keeps song select active. Reuse the cached menu
+// sheets in their authored order without reviving the old main-menu actors.
+static void LobbyFooter(const Ctx& c, bool fr)
+{
+    Spr(c,set::MainMenu,"FOOTER_BACK",0,1000);
+    Spr(c,set::MainMenu,"FOOTER_LEFT",0,900);
+    // The main menu's help_text layer supplies this translucent band.
+    // The pink diagonal on FOOTER_RIGHT masks its trailing edge.
+    c.dl->AddRectFilled(c.P(0,922),c.P(1335,1000),IM_COL32(73,24,60,128));
+    const char* help = menu::LobbyHelp(fr);
+    const Style line{Font::Thin,36,White};
+    static double start = 0;
+    if (ImGui::IsWindowAppearing()) start = ImGui::GetTime();
+    float offset = std::fmod(float(ImGui::GetTime()-start)*150,1250+TextW(line,help));
+    c.dl->PushClipRect(c.P(0,922),c.P(1335,1000),true);
+    Text(c,1250-offset,942,help,line);
+    c.dl->PopClipRect();
+    // The right sheet starts its divider at row 79, the left at row 100.
+    // Align both at y=1000, matching the menu's settled animation.
+    Spr(c,set::MainMenu,"FOOTER_RIGHT",1142,921);
+    DrawPageTitle(fr ? "Salon" : "Lobby",c);
+    Footer(c,fr,{{"Esc",fr ? "Retour" : "Back"},{"Enter","OK"}},true);
+}
+
 RoomAction DrawRoomScene(const mp::State& s, RoomView& view)
 {
     view.actions = {};
@@ -1769,13 +1947,13 @@ RoomAction DrawRoomScene(const mp::State& s, RoomView& view)
     const bool fr = view.french, host = s.hostId == s.myId;
     if (view.layout.native) DrawPageTitle(fr ? "Salon" : "Lobby");
     if (view.layout.opacity <= 0) return action;
-    Ctx c = BeginScreen("##md_room",view.layout.native);
-    if (view.layout.native) DrawBackdrop(c, true, view.layout.lobbyBackdrop);
+    Ctx c = BeginScreen("##md_room",true);
+    DrawBackdrop(c,&view.layout);
     int first = c.dl->VtxBuffer.Size;
     ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha, 1.f);
     ImGui::BeginDisabled(view.options);
-    auto button = [&](Controls::Slot slot, Card bounds, const char* caption, float size) {
-        return MenuButton(c, view.layout, view.actions, slot, bounds, caption, size, !view.options);
+    auto button = [&](Controls::Slot slot, Card bounds, const char* caption, float size, bool enabled = true) {
+        return MenuButton(c, view.layout, view.actions, slot, bounds, caption, size, enabled && !view.options);
     };
 
     Style st;
@@ -1820,10 +1998,13 @@ RoomAction DrawRoomScene(const mp::State& s, RoomView& view)
     for (const auto& p : s.players)
         if (p.id == s.myId) me = &p;
     bool ready = me && me->ready;
-    const char* play = view.mainMenu ? (fr ? "Jeu de rythme" : "Rhythm Game")
+    const char* play = s.voteEnabled && host ? (fr ? "Lancer la session" : "Start session")
+        : view.mainMenu ? (fr ? "Jeu de rythme" : "Rhythm Game")
         : host ? (fr ? "Choisir un titre" : "Pick a song")
         : ready ? (fr ? "Annuler" : "Not ready") : (fr ? "Prêt !" : "Ready!");
-    if (button(Controls::Play,{1107,773,718,82},play,56))
+    if (s.voteEnabled && !host && !view.mainMenu) play = fr ? "En attente de l'hôte" : "Waiting for host";
+    if (button(Controls::Play,{1107,773,718,82},play,56,
+        !s.voteEnabled || (s.roomState=="lobby" && (host || view.mainMenu))))
         action = {host || view.mainMenu ? RoomAction::PickSong : RoomAction::ToggleReady};
     if (!view.options) ImGui::SetItemDefaultFocus();
     LobbyChat(c,s,view,action);
@@ -1831,7 +2012,7 @@ RoomAction DrawRoomScene(const mp::State& s, RoomView& view)
     ImGui::EndDisabled();
     ImGui::PopStyleVar();
     if (!view.layout.native)
-        Footer(c, fr, {{"Esc",fr ? "Retour" : "Back"},{"T","Chat"},{fr ? "Clic droit" : "Right click",fr ? "Joueur" : "Player menu"}});
+        LobbyFooter(c,fr);
     if (view.options) {
         action = {};
         LobbySettings(c,view,action);

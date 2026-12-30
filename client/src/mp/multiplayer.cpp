@@ -42,6 +42,8 @@ static net::WsClient& s_ws = *new net::WsClient;
 static net::WsClient::Status s_lastStatus = net::WsClient::Status::Disconnected;
 
 static launch::Block s_startBlock;
+static std::optional<Pick> s_selected;
+static std::vector<int32_t> s_hostModules;
 static DWORD s_startReceivedAt = 0;
 static DWORD s_lastScoreSent = 0;
 static bool s_finishSent = false;
@@ -307,6 +309,8 @@ static void ClearRoom()
     s.showResults = s.localResult = false;
     s.resultRound = 0;
     s.inRoom = false;
+    s.vote = {};
+    s.voteEnabled = false;
     s.players.clear();
     s.pick.reset();
     s.inRound = s.startPending = false;
@@ -341,6 +345,108 @@ static void ResetRound()
     s.loadedAt = 0;
 }
 
+void StartSession()
+{
+    if (IsHost() && s.voteEnabled && !s.vote.serial && s.roomState == "lobby")
+        Send("session");
+}
+
+static void SendSong(const char* type, int pv)
+{
+    Send(type, {{"serial",s.vote.serial},{"pv",pv},{"title",pv < 0 ? "" : songs::Title(pv)}});
+    s.vote.submitted = true;
+}
+
+void PassSong()
+{
+    if (s.vote.phase != "songs" || s.vote.submitted) return;
+    s.vote.submittedTitle.clear();
+    SendSong("vote",-1);
+    launch::PlayGameSound("se_ft_sys_enter_01");
+}
+
+void ChooseDifficulty(int chart)
+{
+    auto& v = s.vote;
+    if (v.phase != "difficulty" || v.submitted || unsigned(chart) >= 5 || !v.levels[chart]) return;
+    Send("difficulty", {{"serial",v.serial},{"chart",chart}});
+    v.submitted = true;
+    GetConfig().lastDifficulty = chart;
+    SaveConfig();
+    launch::PlayGameSound("se_ft_sys_enter_01");
+}
+
+static void ReportCharts()
+{
+    auto& v = s.vote;
+    if (unsigned(v.winner) >= v.tickets.size()) return;
+    const int pv = v.tickets[v.winner].pv;
+    int last = GetConfig().lastDifficulty;
+    if (unsigned(last) >= 5) {
+        int32_t d, ed;
+        last = songs::SelectedChart(d,ed) ? (ed ? 4 : d) : 1;
+    }
+    int mask = 0;
+    for (int i=0; i<5; ++i) {
+        int d = std::min(i,3), ed = i==4;
+        if (!songs::Has(pv,d,ed)) continue;
+        v.levels[i] = songs::Level(pv,d,ed);
+        if (!v.levels[i]) continue;
+        mask |= 1 << i;
+        if (v.fallback < 0 || std::abs(last-i) < std::abs(last-v.fallback)) v.fallback = i;
+    }
+    json report = {{"serial",v.serial},{"mask",mask},{"chart",last}};
+    int32_t modules[6];
+    if (mask && IsHost() && launch::InSongSelect() && launch::OwnModules(pv,modules))
+        report["modules"] = modules;
+    Send("charts",std::move(report));
+}
+
+static void ReadSelection(const json& room)
+{
+    s.voteEnabled = room.value("voteEnabled",false);
+    auto& v = s.vote;
+    if (!room.contains("selection") || !room["selection"].is_object()) {
+        v = {};
+        return;
+    }
+    const auto& data = room["selection"];
+    int serial = data.value("serial",0);
+    if (v.serial != serial) {
+        v = {};
+        v.serial = serial;
+        s.showResults = false;
+    }
+    std::string phase = data.value("phase","");
+    if (phase != v.phase) {
+        v.phase = phase;
+        v.submitted = false;
+        v.deadline = GetTickCount64() + std::clamp(data.value("remaining",0),0,45000);
+        Log("mp: session %d phase %s",serial,phase.c_str());
+        if (phase == "spin") {
+            v.winner = data.value("winner",-1);
+            for (const auto& t : data.value("tickets",json::array())) {
+                int id = t.value("id",0), pv = t.value("pv",-1);
+                std::string player;
+                for (const auto& p : s.players) if (p.id == id) player = p.name;
+                std::string title = pv >= 0 ? songs::Title(pv) : "";
+                if (title.empty()) title = t.value("title","");
+                v.tickets.push_back({id,pv,title.empty() ? titles::Describe(pv) : title,player});
+            }
+            ReportCharts();
+        }
+    }
+    const char* field = phase=="prepare" ? "entered" : phase=="songs" ? "chosen" : "locked";
+    v.count = v.total = 0;
+    for (const auto& p : data.value("players",json::array())) {
+        ++v.total;
+        if (p.value(field,false)) {
+            ++v.count;
+            if (p.value("id",0)==s.myId) v.submitted = true;
+        }
+    }
+}
+
 static void OnRoom(const json& d)
 {
     const int prevHover = s.hover, prevDiff = s.hoverDifficulty, prevEdition = s.hoverEdition;
@@ -357,11 +463,15 @@ static void OnRoom(const json& d)
         s.players.push_back({ p.value("id", 0), p.value("name", ""), p.value("ready", false), p.value("playing", false),
             p.value("loaded", false), strtoull(p.value("steam", "").c_str(), nullptr, 10), p.value("avatar", false),
             p.value("missing", false), p.value("away", false), p.value("wins", 0) });
+    ReadSelection(d);
     s.pick.reset();
     if (d.contains("pick") && d["pick"].is_object()) {
         const json& p = d["pick"];
         s.pick = Pick{ p.value("pv", 0), p.value("difficulty", 0), p.value("edition", 0), p.value("title", "") };
     }
+    if (s.roomState == "playing" && s_selected && s.pick && s.pick->pv == s_selected->pv)
+        s.pick = s_selected;
+    else if (s.roomState == "lobby") s_selected.reset();
     s.hover = d.value("hover", -1);
     s.hoverTitle = d.value("hoverTitle", "");
     s.hoverDifficulty = d.value("hoverDifficulty", -1);
@@ -457,6 +567,31 @@ static void ReportHave()
 
 static void OnStart(const json& d)
 {
+    s_selected.reset();
+    if (d.value("selected",false)) {
+        const auto& v = s.vote;
+        int pv = d.value("pv",-1), diff = d.value("difficulty",-1), ed = d.value("edition",-1);
+        if (v.phase != "difficulty" || unsigned(v.winner) >= v.tickets.size()
+            || pv != v.tickets[v.winner].pv || unsigned(diff)>3 || unsigned(ed)>1 || (ed && diff!=3)
+            || !v.levels[ed ? 4 : diff] || !songs::Has(pv,diff,ed)) {
+            Send("finish", {{"result",{{"score",0},{"failed",true}}}});
+            return;
+        }
+        ResetRound();
+        s_selected = Pick{pv,diff,ed,v.tickets[v.winner].title};
+        s_hostModules.clear();
+        if ((IsHost() || !GetConfig().ownOutfits) && d.contains("modules") && d["modules"].is_array()
+            && d["modules"].size()==6) {
+            for (const auto& module : d["modules"])
+                if (module.is_number_integer() && module >= -1 && module <= 65535)
+                    s_hostModules.push_back(module.get<int32_t>());
+        }
+        s_titleSent = true;
+        ArmBarrier();
+        s.startPending = true;
+        s_startReceivedAt = GetTickCount();
+        return;
+    }
     std::vector<uint8_t> bytes;
     if (!Base64Decode(d.value("block", ""), bytes) || bytes.size() != sizeof(launch::Block::bytes)) {
         AddChat(ChatLine::Error, "", "Received an invalid song from the server.");
@@ -510,6 +645,7 @@ static void OnResults(const json& d)
         FinalResult f;
         f.id = p.value("id", 0);
         f.place = p.value("place", 0);
+        f.chart = p.value("chart",-1);
         f.name = p.value("name", "");
         f.score = r.value("score", 0);
         f.grade = r.value("grade", 0);
@@ -688,7 +824,7 @@ void OnGameEvent(const GameEvent& e)
         if (!e.overridden && !IsHost() && !s.inRound && !s.startPending)
             AddChat(ChatLine::System, "", "You started a song on your own: it's a solo play, not part of the room's round.");
         // The host started a song in their own game: that launch is the round start.
-        if (e.overridden || !IsHost() || s.roomState != "lobby")
+        if (s.voteEnabled || e.overridden || !IsHost() || s.roomState != "lobby")
             break;
         launch::Block block;
         if (!launch::LastLaunch(block))
@@ -737,6 +873,11 @@ static bool EvaluateStart()
         return true;
     if (!launch::InSongSelect())
         return true;
+    if (s.voteEnabled) {
+        if (!s.vote.serial && IsHost()) StartSession();
+        else if (!s.vote.serial) Toast("Waiting for the host to start a session");
+        return false;
+    }
     const DWORD now = GetTickCount();
     if (!IsHost()) {
         Toast("Only the host can start a song in this room");
@@ -817,6 +958,12 @@ void Tick()
     pause::SetGuardActive(false);
 
     songs::Tick();
+    int nomination = pause::TakeNomination();
+    if (nomination >= 0 && s.vote.phase == "songs" && !s.vote.submitted && songs::Has(nomination)) {
+        Log("mp: Start Settings nominated pv=%d",nomination);
+        s.vote.submittedTitle = songs::Title(nomination);
+        SendSong("vote",nomination);
+    }
 
     // Miku Bot keeps us company in one room only.
     if (!s.inRoom && host::BotRunning())
@@ -824,7 +971,7 @@ void Tick()
 
     // Host: share the song highlighted in song select, so everyone can check they have it (rate-limited
     // while scrolling; the last highlight always goes out).
-    if (s.conn == Conn::Online && s.inRoom && IsHost() && s.roomState == "lobby") {
+    if (!s.vote.serial && s.conn == Conn::Online && s.inRoom && IsHost() && s.roomState == "lobby") {
         int hovered = songs::Hovered();
         // The chart selected with left/right counts as part of the highlight: a change of difficulty alone is sent.
         int32_t diff = -1, edition = -1;
@@ -881,6 +1028,7 @@ void Tick()
                 s_nextAttempt = now + std::min<DWORD>(1000u << std::min(s_attempts++, 3), 8000); // 1, 2, 4, 8, 8... s
             } else if (!s.reconnecting && wasOnline && s.inRoom && !s_resumeToken.empty()) {
                 // Keep the room and the round as they are and try to get our place back.
+                s.vote = {};
                 s.reconnecting = true;
                 s.connLostAt = now;
                 s_reconnectUntil = now + ReconnectWindowMs;
@@ -946,18 +1094,25 @@ void Tick()
     else if (!s_songSelectSince)
         s_songSelectSince = GetTickCount() | 1;
 
+    if (s.vote.phase == "prepare" && !s.vote.submitted && s_songSelectSince
+        && GetTickCount() - s_songSelectSince >= SongSelectSettleMs && songs::Hovered() >= 0)
+        SendSong("entered",songs::Hovered());
+
     // Auto-start once the player is on song select (and it has settled).
     if (s.startPending) {
         if (s_songSelectSince) {
             // The highlight comes from the song select watch; don't depend on it forever if that watch failed.
             DWORD up = GetTickCount() - s_songSelectSince;
             bool settled = up >= SongSelectSettleMs && (songs::Hovered() >= 0 || up >= 3 * SongSelectSettleMs);
-            if (settled && launch::StartNow(s_startBlock, GetConfig().ownOutfits)) {
+            if (settled && (s_selected ? launch::StartSelected(s_selected->pv,s_selected->difficulty,s_selected->edition,
+                                            s_hostModules.size()==6 ? s_hostModules.data() : nullptr)
+                                       : launch::StartNow(s_startBlock, GetConfig().ownOutfits))) {
                 s.startPending = false;
                 s.inRound = true;
-                Log("mp: auto-started pv=%d", s_startBlock.PvId());
+                Log("mp: auto-started pv=%d", s_selected ? s_selected->pv : s_startBlock.PvId());
             }
-        } else if (GetTickCount() - s_startReceivedAt > StartTimeoutMs) {
+        }
+        if (s.startPending && GetTickCount() - s_startReceivedAt > StartTimeoutMs) {
             s.startPending = false;
             DisarmBarrier();
             AddChat(ChatLine::Error, "", "Missed the round start: be on the song select screen when the host starts.");

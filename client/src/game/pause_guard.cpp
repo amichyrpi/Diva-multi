@@ -23,6 +23,8 @@ constexpr uintptr_t ButtonTapped = 0x1402AB260;      // bool (input*, int button
 constexpr uintptr_t PauseButtonCheckRet = 0x14065BF8C; // return address of the menu's pause button check
 constexpr uintptr_t SongSelectConfirmRet = 0x140669B42; // return address of song select's confirm check (button 10); the
                                                         // song starts about 0.8 s after a tap there (logs, 10 of 10)
+constexpr uintptr_t CloseSettings = 0x1406FC130;
+constexpr uintptr_t SettingsReturn = 0x1406F8C98;
 constexpr uintptr_t PauseMenuState = 0x14CC0CA90 + 0x70; // int: 0 = menu closed
 } // namespace addr
 
@@ -30,6 +32,61 @@ using ButtonFn = bool(__fastcall*)(void* input, int button);
 static ButtonFn s_buttonOriginal = nullptr;
 
 static std::atomic<bool (*)()> s_startGate{nullptr};
+static std::atomic<bool> s_ballot{false};
+static std::atomic<int> s_nomination{-1};
+static bool s_settingsHook = false;
+using CloseSettingsFn = void(__fastcall*)(unsigned char*, bool);
+static CloseSettingsFn s_closeSettings = (CloseSettingsFn)addr::CloseSettings;
+
+void SetBallotActive(bool active)
+{
+    s_ballot = active;
+    if (!active) s_nomination = -1;
+}
+
+int TakeNomination() { return s_nomination.exchange(-1); }
+
+// Both mouse and mapped controls reach the same native Start Settings
+// animation. Convert Start into the panel's normal Back transition before
+// song select tears down the list. Only the frame tick sends the vote.
+static void __fastcall CloseSettingsHook(unsigned char* panel, bool start)
+{
+    if (start && s_ballot && (uintptr_t)_ReturnAddress() == addr::SettingsReturn
+        && launch::InSongSelect() && panel[0x31] && panel[0x33]) {
+        // Start Settings is embedded in PVsel at +0x78. Random keeps -2
+        // in the parent and stores the resolved song in its list.
+        int pv = -1;
+        const uintptr_t selector = (uintptr_t)panel - 0x78;
+        if (SafeRead(selector + 0x262A4, pv) && pv == -2)
+            SafeRead(selector + 0x3380 + 0xA88, pv);
+        panel[0x32] = 1;
+        panel[0x33] = 0;
+        s_nomination = pv;
+        start = false;
+    }
+    s_closeSettings(panel, start);
+}
+
+static void InstallSettingsHook()
+{
+    // Verify the panel flags, call site, target and prologue together.
+    static constexpr uint8_t flags[] = {0xC6,0x47,0x33,1,0xC6,0x47,0x31,1,0xB2,1,0x48,0x8B,0xCF,0xE8};
+    static constexpr uint8_t entry[] = {0x40,0x53,0x48,0x83,0xEC,0x70,0x84,0xD2};
+    uint8_t a[sizeof(flags)], b[sizeof(entry)];
+    int32_t rel;
+    if (!SafeRead(addr::SettingsReturn-4-sizeof(flags),a) || memcmp(a,flags,sizeof(a))
+        || !SafeRead(addr::SettingsReturn-4,rel) || addr::SettingsReturn+rel != addr::CloseSettings
+        || !SafeRead(addr::CloseSettings,b) || memcmp(b,entry,sizeof(b))) {
+        Log("song vote: unrecognized Start Settings, leaving native code alone");
+        return;
+    }
+    DetourTransactionBegin();
+    DetourUpdateThread(GetCurrentThread());
+    LONG attach = DetourAttach((void**)&s_closeSettings,(void*)CloseSettingsHook);
+    LONG commit = DetourTransactionCommit();
+    s_settingsHook = attach == NO_ERROR && commit == NO_ERROR;
+    Log("song vote: native Start Settings hook %s",s_settingsHook ? "installed" : "failed");
+}
 static std::atomic<bool> s_guard{false};
 static std::atomic<bool> s_forced{false};
 static std::mutex s_mutex;
@@ -121,8 +178,14 @@ bool RawTap(void* input, int button)
 static bool __fastcall ButtonHook(void* input, int button)
 {
     bool pressed = s_buttonOriginal(input, button);
-    if (pressed && menu::Modal() && (g_session.inResult || launch::InSongSelect()) && (button == 9 || button == 10 || button == 145))
-        return false;
+    if (pressed && (button == 9 || button == 10 || button == 145)) {
+        if (menu::Modal() && (g_session.inResult || launch::InSongSelect())) return false;
+        if (s_ballot) {
+            // Back may close Start Settings. It must not leave the browser.
+            if (button == 9) return (uintptr_t)_ReturnAddress() == 0x1406F8472;
+            return s_settingsHook;
+        }
+    }
     // Song select's confirm: the room's rules may say no (only that one caller, never the other menus' confirm).
     if (pressed && button == 10 && (uintptr_t)_ReturnAddress() == addr::SongSelectConfirmRet) {
         if (bool (*gate)() = s_startGate.load(); gate && !gate())
@@ -162,6 +225,7 @@ void Install()
         return;
     }
     Log("pause guard: installed");
+    InstallSettingsHook();
 
 
     void** slot = (void**)(InterfaceVtable + RequestPauseSlot * sizeof(void*));

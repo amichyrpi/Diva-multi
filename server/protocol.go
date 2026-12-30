@@ -65,11 +65,13 @@ type PlayerRefMsg struct {
 
 // PickMsg is also sent back to clients as the `start` payload.
 type PickMsg struct {
-	Block      string `json:"block"` // base64 launch block
-	PV         int    `json:"pv"`
-	Difficulty int    `json:"difficulty"`
-	Edition    int    `json:"edition"`
-	Title      string `json:"title"`
+	Modules    []int32 `json:"modules,omitempty"`
+	Selected   bool    `json:"selected,omitempty"`
+	Block      string  `json:"block"` // base64 launch block
+	PV         int     `json:"pv"`
+	Difficulty int     `json:"difficulty"`
+	Edition    int     `json:"edition"`
+	Title      string  `json:"title"`
 	// Force (start, host only): begin the round although some players are not ready. They get the song like the rest.
 	Force bool `json:"force,omitempty"`
 }
@@ -146,18 +148,20 @@ type PlayerInfo struct {
 }
 
 type RoomMsg struct {
-	Name       string       `json:"name"`
-	State      string       `json:"state"`
-	Host       int          `json:"host"`
-	Pick       *PickInfo    `json:"pick"`
-	Hover      int          `json:"hover"`                // pv the host has highlighted in song select, -1 = none
-	HoverTitle string       `json:"hoverTitle,omitempty"` // its title, as the host's game names it
-	HoverDiff  int          `json:"hoverDifficulty"`      // the chart selected for it, 0..3, -1 = unknown
-	HoverEd    int          `json:"hoverEdition"`         // 1 = the Extra chart, 0 = not, -1 = unknown
-	Focus      int          `json:"focus"`                // pv players report on with `have`: the hovered one, else the pick, -1 = none
-	Mode       string       `json:"mode,omitempty"`       // ModeAccuracy when the room ranks by accuracy; absent = ModeScore
-	Rounds     int          `json:"rounds,omitempty"`     // rounds finished with at least two players (what Wins counts out of)
-	Players    []PlayerInfo `json:"players"`
+	VoteEnabled bool         `json:"voteEnabled"`
+	Selection   *selection   `json:"selection,omitempty"`
+	Name        string       `json:"name"`
+	State       string       `json:"state"`
+	Host        int          `json:"host"`
+	Pick        *PickInfo    `json:"pick"`
+	Hover       int          `json:"hover"`                // pv the host has highlighted in song select, -1 = none
+	HoverTitle  string       `json:"hoverTitle,omitempty"` // its title, as the host's game names it
+	HoverDiff   int          `json:"hoverDifficulty"`      // the chart selected for it, 0..3, -1 = unknown
+	HoverEd     int          `json:"hoverEdition"`         // 1 = the Extra chart, 0 = not, -1 = unknown
+	Focus       int          `json:"focus"`                // pv players report on with `have`: the hovered one, else the pick, -1 = none
+	Mode        string       `json:"mode,omitempty"`       // ModeAccuracy when the room ranks by accuracy; absent = ModeScore
+	Rounds      int          `json:"rounds,omitempty"`     // rounds finished with at least two players (what Wins counts out of)
+	Players     []PlayerInfo `json:"players"`
 }
 
 // HoverMsg: the host's song select highlight moved (host only, lobby only).
@@ -205,6 +209,7 @@ type ScoresMsg struct {
 }
 
 type FinalResult struct {
+	Chart            *int   `json:"chart,omitempty"`
 	ID               int    `json:"id"`
 	Name             string `json:"name"`
 	Result           Result `json:"result"`

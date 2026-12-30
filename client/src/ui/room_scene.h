@@ -15,6 +15,17 @@ namespace md::ui {
 struct Fonts;
 void LoadMenuFonts(Fonts& fonts, float screenHeight);
 
+struct SelectionView {
+    bool french = false, inSelector = false, confirm = false;
+    int remaining = 0, cursor = -1, step = 0;
+    std::string title;
+};
+struct SelectionAction {
+    enum Kind { None, Pass, Lock } kind = None;
+    int tick = -1;
+};
+SelectionAction DrawSelection(const mp::Selection& v, SelectionView& view);
+
 // What the room screen shows besides mp::State.
 struct RoomView {
     menu::ConnectionLayout layout;

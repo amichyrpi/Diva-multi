@@ -87,7 +87,7 @@ func (r *Room) Summary() (RoomInfo, bool) {
 	if r.closed || len(r.members) == 0 {
 		return RoomInfo{}, false
 	}
-	info := RoomInfo{Name: r.name, Players: len(r.members), Playing: r.state == StatePlaying}
+	info := RoomInfo{Name: r.name, Players: len(r.members), Playing: r.state == StatePlaying || r.vote != nil}
 	if host := r.findID(r.host); host != nil {
 		info.Host = host.c.name
 	}

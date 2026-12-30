@@ -52,6 +52,7 @@ struct FinalResult {
     double completion = 0;
     bool failed = false;
     bool scoreRecord = false, completionRecord = false;
+    int chart = -1;
 };
 
 // An open room on the server, for the room list shown before joining one.
@@ -66,7 +67,26 @@ struct ChatLine {
     enum Kind { Player, System, Error } kind = Player;
 };
 
+struct Ticket {
+    int id, pv;
+    std::string title, player;
+};
+
+struct Selection {
+    int serial = 0;
+    std::string phase;
+    uint64_t deadline = 0;
+    int count = 0, total = 0, winner = -1;
+    bool submitted = false;
+    std::string submittedTitle;
+    std::vector<Ticket> tickets;
+    float levels[5]{}; // zero = unavailable, negative = level unknown
+    int fallback = -1;
+};
+
 struct State {
+    bool voteEnabled = false;
+    Selection vote;
     Conn conn = Conn::Offline;
     std::string connError;
     int myId = -1;
@@ -124,6 +144,9 @@ void Disconnect();
 void Rejoin(); // after a drop: the same server again, and back into State::rejoinRoom
 void JoinRoom(const std::string& room);
 void LeaveRoom();
+void StartSession();
+void PassSong();
+void ChooseDifficulty(int chart);
 void SetReady(bool ready);
 void SendChat(const std::string& text);
 void GiveHost(int playerId); // host only

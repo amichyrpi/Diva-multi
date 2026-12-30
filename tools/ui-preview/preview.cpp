@@ -1,7 +1,7 @@
 // Renders the in-game leaderboard offscreen (D3D11 WARP) over a game screenshot and saves PNGs,
 // so the overlay's look can be checked without launching the game.
 //
-//   ui-preview.exe <background.png> <avatars dir> <out dir> [room|room-guest|native-room|native-guest|test|menu|modes|fade|footer|lan|results|address|native-connect|native-host|native-address] [sprite pack dir]
+//   ui-preview.exe <background.png> <avatars dir> <out dir> [vote|draw|room|room-guest|native-room|native-guest|test|menu|modes|fade|footer|lan|results|address|native-connect|native-host|native-address] [sprite pack dir]
 //
 // The sprite pack (the game's decoded UI sheets + font tables) is made locally by a research script and never
 // committed or shipped; without it, game sprites and the game font are simply missing from the render.
@@ -234,6 +234,14 @@ int main(int argc, char** argv)
         io.MousePos = frame < 60 ? ImVec2(ox + 400 * k, 330 * k) : ImVec2(ox + 1580 * k, 780 * k);
         if (mode == "menu" && frame >= 60) io.MousePos = ImVec2(ox + 554*k, 586*k);
         io.MouseDown[0] = mode == "results" && ((frame >= 16 && frame <= 18) || frame == 67);
+        if (mode=="vote" && frame>=20 && frame<=23) {
+            io.MousePos = ImVec2(ox+(frame<22 ? 1100 : 1400)*k,1024*k);
+            io.MouseDown[0] = frame==20 || frame==22;
+        }
+        if (mode=="draw" && (frame==62 || frame==63)) {
+            io.MousePos = ImVec2(ox+1250*k,395*k);
+            io.MouseDown[0] = frame==62;
+        }
         if (roomMode) {
             // Validate typing, invite, leave, bot, song and the pause-style options.
             io.KeysDown['T'] = frame == 3 || frame == 63;
@@ -370,6 +378,30 @@ int main(int argc, char** argv)
                 fprintf(stderr, "address save failed at frame %d\n", frame);
                 return 11;
             }
+        } else if (mode == "vote" || mode == "draw") {
+            md::mp::Selection v;
+            v.phase = mode=="vote" ? "songs" : frame<60 ? "spin" : "difficulty";
+            v.tickets = {{1,1,"Tell me (FRNK Remix)","amichy"},{2,54,"Roshin Yukai","Luka"}};
+            v.count = 1;
+            v.total = 2;
+            v.winner = 1;
+            v.fallback = 2;
+            v.levels[1] = 4;
+            v.levels[2] = 6.5f;
+            v.levels[3] = 8;
+            v.levels[4] = 9.5f;
+            md::ui::SelectionView view;
+            view.french = frame<60;
+            view.remaining = v.phase=="spin" ? 5000-75*frame : 12000;
+            view.title = v.tickets[0].title;
+            view.confirm = frame==55 || frame==66;
+            view.step = frame==66 ? 1 : 0;
+            auto action = md::ui::DrawSelection(v,view);
+            using A = md::ui::SelectionAction;
+            if (mode=="vote" && action.kind != (frame==23 ? A::Pass : A::None)) return 21;
+            if (mode=="draw" && frame==63 && (action.kind!=A::Lock || view.cursor!=1)) return 24;
+            if (mode=="draw" && frame==59 && action.tick!=24) return 22;
+            if (mode=="draw" && frame==66 && (action.kind!=A::Lock || view.cursor!=3)) return 23;
         } else if (mode == "results") {
             auto state = FakeRoom();
             state.resultPick = state.pick;
@@ -589,8 +621,21 @@ int main(int argc, char** argv)
             ctx->Unmap(staging, 0);
             continue;
         }
+        if (roomMode && !nativeRoom && frame == 59 && ox >= 0) {
+            // The post-round marquee is half tinted. Even over pure white
+            // its green channel cannot exceed 140. Sample outside the text.
+            for (int y : {930,990}) {
+                auto* row = static_cast<unsigned char*>(map.pData) + int(y*k)*map.RowPitch;
+                for (int x : {60,650,1130,1220}) {
+                    if (row[4*int(ox+x*k)+1] > 140) {
+                        fprintf(stderr,"missing lobby help shading at %d,%d\n",x,y);
+                        return 25;
+                    }
+                }
+            }
+        }
         if (roomMode && (frame == 59 || chatScroll) && ox >= 0) {
-            const int bottom = nativeRoom ? 908 : 988;
+            const int bottom = 908;
             int lines = 0, red = 0;
             for (int i = 0; i < 4; ++i) {
                 int top = bottom-75-i*31, ink = 0;
@@ -725,7 +770,7 @@ int main(int argc, char** argv)
                 return 8;
             }
         }
-        std::string out = outDir + (connectMode || native || mode == "room-guest" || mode == "footer" || mode == "menu" || mode == "modes" || mode == "results" || mode == "address" ? "\\" + mode + (frame == 59 ? ".png" : "_b.png")
+        std::string out = outDir + (mode == "vote" || mode == "draw" || connectMode || native || mode == "room-guest" || mode == "footer" || mode == "menu" || mode == "modes" || mode == "results" || mode == "address" ? "\\" + mode + (frame == 59 ? ".png" : "_b.png")
                                    : testMode ? (frame == 59 ? "\\test.png" : "\\test_2.png")
                                    : roomMode ? (frame == 59 ? "\\room.png" : "\\room_2.png")
                                               : (frame == 59 ? "\\leaderboard.png" : "\\leaderboard_swap.png"));

@@ -2,15 +2,15 @@
 
 Online multiplayer for **Hatsune Miku: Project DIVA Mega Mix+** (Steam), in the spirit of osu! multiplayer lobbies.
 
-Join a room with friends, the host picks a song, and it starts for everyone at the same moment, with each player's own outfits. You get a live leaderboard while you play and shared results at the end.
+Join a room with friends, nominate songs together and pick your own difficulty. Everyone starts at the same moment. You get a live leaderboard while you play and shared results at the end.
 
 > Work in progress. It works and you can play with it, but expect some rough edges.
 
 ## Features
 
-- Rooms with chat, a host, and a ready check. Leaving song select unreadies you, and readying, unreadying, someone leaving and a new host play the game's own sounds
-- The host plays any song in song select and it starts for everyone in the room, all at the same moment, after a 3-2-1 countdown; if someone is slow to load, the host can press Enter on the loading screen to start without them (with an optional tick sound, in Ctrl+F8)
-- In a room only the host can start a song, and only when everyone is ready: confirm in song select is refused otherwise, with a notice on screen (the host presses confirm again within 5 seconds to start anyway)
+- The host starts a session. Everyone can nominate a song or pass.
+- A shared draw scrolls through the nominations, then each player chooses a difficulty.
+- A synchronized 3-2-1 countdown starts the song. The host can press Enter on the loading screen to skip slow loaders.
 - A live leaderboard during the song (it can be hidden): your own card is wider and outlined, the others show how far ahead or behind you they are (Score gaps, on by default), and a player whose updates stop for 2 seconds, or whose song still hasn't started 2 seconds after the countdown, shows a LAG chip while one still loading shows "loading". Shared results afterwards, and round wins counted per room ("2 wins")
 - The host can rank the room by score (default) or by accuracy ("Win by" in the room options)
 - The host's highlighted song shows with its cover, BPM and the charts it has as muted difficulty chips, with the chart the host selected filled in; browsing the list and changing the difficulty plays the game's cursor sounds for everyone else
@@ -38,7 +38,14 @@ Open **Multiplayer** directly below **Rhythm Game** in the main menu. In French,
 - **Local** connects separate PCs on the same private IPv4 network. The host shares the address shown in the lobby. Guests can enter that address or just the host's private IP. This uses TCP port 3939 without a tunnel. Only host on a network you trust.
 - **Online** uses the configured server or the existing Cloudflare hosting flow. Paste the host's invite into *Server* and select *Join*.
 
-Create or join a room. From the room, choose **Rhythm Game** and confirm the highlighted game entry to reach song select. Guests select **Ready** there. The host picks a song everyone owns, with matching DLC and song mods.
+Use the updated server, bot and client together. Older servers use the original host pick and ready check.
+
+1. The host selects **Start session** (**Lancer la session**). If the main menu appears, confirm **Rhythm Game** (**Jeu de rythme**). The vote opens once everyone reaches song select. The room returns to the lobby if anyone takes longer than 45 seconds.
+2. Browse the native song list for up to **30 seconds**. Open the song settings and select **Start Rhythm Game** (**Début du jeu de rythme**) to nominate the song. To pass, click **No preference** (**Sans préférence**). A timeout counts as a pass. Miku Bot passes automatically.
+3. Every nomination gets one entry in the draw, including duplicates. If everyone passes, the draw uses the songs highlighted on entry. Everyone needs a playable chart for the winner, including any required DLC or mods.
+4. Choose a chart with the arrows or controller and confirm, or click it. After **15 seconds** the game uses your last confirmed multiplayer difficulty. On your first round it uses the game's current difficulty. If unavailable, it selects the closest playable chart, preferring the easier one on ties.
+
+Both choices finish early when everyone has confirmed. Each player's difficulty appears in the shared results.
 
 | Control | Action |
 |---|---|

@@ -92,6 +92,8 @@ func main() {
 
 	// Host mode: given host, the bot runs a scripted test match for players testing alone (see hostScript).
 	var roomNow roomState
+	var selectionPhase string
+	var selectionSerial int
 	var lastStart map[string]any // the last real round's pick (block, pv, ...), replayed in host mode
 	script := hostScript{}
 	var goAt time.Time
@@ -109,9 +111,24 @@ func main() {
 				myID = w.ID
 			case "room":
 				json.Unmarshal(env.Data, &roomNow)
+				var state struct {
+					Selection struct {
+						Serial int
+						Phase  string
+					}
+				}
+				json.Unmarshal(env.Data, &state)
+				v := state.Selection
+				if selectionPhase != v.Phase || selectionSerial != v.Serial {
+					selectionPhase, selectionSerial = v.Phase, v.Serial
+					kind := map[string]string{"prepare": "entered", "songs": "vote", "spin": "charts", "difficulty": "difficulty"}[v.Phase]
+					if kind != "" {
+						send(kind, map[string]any{"serial": v.Serial, "pv": -1, "mask": 31, "chart": 2})
+					}
+				}
 			case "start":
 				var pick map[string]any
-				if json.Unmarshal(env.Data, &pick) == nil && pick["pv"] != float64(missingPV) {
+				if json.Unmarshal(env.Data, &pick) == nil && pick["pv"] != float64(missingPV) && pick["selected"] != true {
 					lastStart = pick
 				}
 				log.Printf("round started, loading")
@@ -170,7 +187,9 @@ func main() {
 				os.Exit(0)
 			}
 		case <-tick.C:
-			script.step(send, roomNow, myID, lastStart)
+			if selectionPhase == "" {
+				script.step(send, roomNow, myID, lastStart)
+			}
 			if !playing {
 				continue
 			}

@@ -692,9 +692,7 @@ void HelpHook(void* footer, unsigned char index)
                 return DrawMultiplayerHelp(footer, fr ? "Saisissez votre adresse permanente et le jeton du tunnel."
                     : "Enter your permanent address and tunnel token.");
             case ConnectionPage::Lobby:
-                return DrawMultiplayerHelp(footer, fr
-                    ? "Sélectionnez Jeu de rythme pour accéder aux chansons. Appuyez sur T pour discuter. L'hôte peut faire un clic droit sur un joueur."
-                    : "Select Rhythm Game to browse songs. Press T to chat. Hosts can right-click a player for more options.");
+                return DrawMultiplayerHelp(footer, LobbyHelp(fr));
             case ConnectionPage::LobbyOptions:
                 return DrawMultiplayerHelp(footer, fr ? "Modifiez les options du salon. Retour pour revenir au salon."
                     : "Change the lobby settings. Press Back to return to the lobby.");

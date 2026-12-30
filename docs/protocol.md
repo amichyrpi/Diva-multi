@@ -10,9 +10,16 @@ Times are milliseconds. Unknown message types are ignored, so either side can ad
 
 ## Round start in practice
 
-The host starts a song in their own game as usual. Their client captures the complete launch block
-(song, chart, performers, outfits) at launch and sends it as `start` data. Everyone else auto-starts
-on the `start` broadcast; the host's client ignores it because it is already playing.
+Rooms advertise support with `voteEnabled: true`. The host sends `session` with empty data. The server keeps the room in `lobby` and sends `room.selection` containing `serial`, `phase`, `remaining` in milliseconds, and `players` with `id`, `entered`, `chosen` and `locked` flags. Every reply includes the current `serial`. The server identifies players from their connections and ignores stale or duplicate choices.
+
+| Phase | Duration | Client message | Behavior |
+|---|---|---|---|
+| `prepare` | Up to 45 s | `entered {serial,pv,title}` | Report the native song selector's initial highlight. The bot uses -1. Cancel if anyone fails to arrive. |
+| `songs` | Up to 30 s | `vote {serial,pv,title}` | One ticket per nomination in join order. -1 or timeout passes. If everyone passes, use nonnegative initial highlights. |
+| `spin` | 5 s | `charts {serial,mask,chart,modules?}` | The server sends `tickets` and a uniform zero-based `winner`. Report playable chart bits 0–4, the last difficulty and optionally six host module IDs. A zero or missing mask cancels the draw. |
+| `difficulty` | Up to 15 s | `difficulty {serial,chart}` | Choose a playable chart from Easy (0) to Extra Extreme (4). On timeout use the nearest available chart to the last difficulty, breaking ties downwards. |
+
+A departure during selection cancels it. New players can join after selection ends. The server sends a personalized `start` with `selected: true`, `pv`, `title`, `difficulty`, `edition` and optional host `modules`. Each client builds a local launch. Chart 4 maps to difficulty 3, edition 1. The room summary uses the host chart and each results row carries its own `chart`. The legacy `start` path still accepts a host launch block outside selection.
 
 Every player's game (host included) then holds on NOW LOADING once the song is loaded and sends
 `loaded`. When all players in the round have loaded, the server sends `go` and everyone starts at
@@ -22,7 +29,7 @@ the server sends `go` anyway.
 ## Room lifecycle
 
 ```
-lobby --(host start, everyone ready, song picked)--> playing --(everyone finished/left)--> lobby
+lobby --(prepare, songs, spin, difficulty)--> playing --(everyone finished/left)--> lobby
 ```
 
 - The first player in a room is the host. If the host leaves, the player who joined next becomes host.

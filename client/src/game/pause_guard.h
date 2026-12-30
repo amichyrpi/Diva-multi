@@ -16,6 +16,10 @@ void SetGuardActive(bool active);
 // Song select's confirm button starts the song. The gate is asked on each press (game thread); false = the press is
 // refused and the game never starts loading. Set once; null = no gate.
 void SetStartGate(bool (*gate)());
+// Block the native song launch while a vote is open. The browser and its
+// start settings continue handling input until the final Start action.
+void SetBallotActive(bool active);
+int TakeNomination();
 void SetForced(bool forced); // Ctrl+F8 debug: guard on outside multiplayer too, for testing alone
 
 bool IsForced();

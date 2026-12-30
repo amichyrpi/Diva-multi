@@ -30,6 +30,11 @@ bool EnteringModes();
 Row ModeRow(int slot);
 bool TakeOpen();
 enum class ConnectionPage { None, Local, Online, Rooms, Address, Lobby, LobbyOptions };
+inline const char* LobbyHelp(bool fr) {
+    return fr
+        ? "L’hôte lance la session. Chaque joueur peut proposer une chanson. Appuyez sur T pour discuter. L'hôte peut faire un clic droit sur un joueur."
+        : "The host starts the session. Everyone can nominate a song. Press T to chat. Hosts can right-click a player for more options.";
+}
 constexpr bool IsLobby(ConnectionPage page) {
     return page == ConnectionPage::Lobby || page == ConnectionPage::LobbyOptions;
 }

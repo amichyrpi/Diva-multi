@@ -14,6 +14,7 @@ namespace md::ui::sprites {
 
 namespace set {
 constexpr uint32_t Gameplay = 2975; // pause menu button sheets
+constexpr uint32_t Customization = 2972; // localized Back legend
 constexpr uint32_t MainMenu = 2976; // spr_nswgam_menu
 constexpr uint32_t Common = 2970;   // spr_nswgam_cmn (dialogs, key icons)
 constexpr uint32_t Result = 2980;

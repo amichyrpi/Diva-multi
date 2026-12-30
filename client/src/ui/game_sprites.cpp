@@ -124,6 +124,7 @@ static bool CopySet(uint32_t id, SetCache& out)
             || !SafeCopy(name, (const void*)namePtr, sizeof(name) - 1) || info.texture >= texCount)
             continue;
         if (id == set::Gameplay && strncmp(name, "TOPMENU_BTN", 11)) continue;
+        if (id == set::Customization && strcmp(name, "KEYTXT_P_01")) continue;
         Sprite s;
         s.srv = views[info.texture];
         s.uv0 = ImVec2(info.u0, 1.0f - info.v0); // sheets are stored bottom-up
@@ -132,8 +133,8 @@ static bool CopySet(uint32_t id, SetCache& out)
         s.ycbcr = ycbcr[info.texture];
         out.sprites[name] = s;
     }
-    // Keep only the pause button sheet(s) after leaving gameplay.
-    if (id == set::Gameplay) {
+    // Retain just the sheets used after leaving gameplay or the menu.
+    if (id == set::Gameplay || id == set::Customization) {
         for (auto* view : views) {
             bool used = false;
             for (const auto& entry : out.sprites) used |= entry.second.srv == view;
@@ -273,7 +274,7 @@ static void TickJackets()
 namespace {
 // Main Menu has Quit and OK. Customization supplies the corresponding
 // pink Back sprite. The game must own its texture until the last draw.
-constexpr uint32_t CustomSet = 0x1002, CustomIndex = 2972;
+constexpr uint32_t CustomSet = 0x1002, CustomIndex = set::Customization;
 constexpr uint32_t BackId = 59483, QuitId = 59591;
 bool requestedBack;
 BackLegend legend;
@@ -316,7 +317,13 @@ BackLegend RequestBackLegend()
     if (jk::SetReadyNow(CustomIndex)
         && LegendSize(BackId, CustomIndex, "KEYTXT_P_01", legend.width, legend.height)
         && LegendSize(QuitId, set::MainMenu, "KEYTXT_P_21", legend.quitWidth, h))
+    {
         legend.id = BackId;
+        // The lobby also opens inside song select, after the main menu's
+        // key renderer and its customization set have been released.
+        auto& cache = s_sets[CustomIndex];
+        if (!cache.done) CopySet(CustomIndex,cache);
+    }
     return legend;
 }
 

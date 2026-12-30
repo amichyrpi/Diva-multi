@@ -12,6 +12,7 @@
 #include "../core/log.h"
 #include "../core/mod.h"
 #include "../game/launch.h"
+#include "../game/pause_guard.h"
 #include "../game/main_menu.h"
 #include "../game/steam.h"
 #include "../mp/multiplayer.h"
@@ -289,7 +290,20 @@ void OverlayFrame(IDXGISwapChain* swapChain)
         s_reopenLobby = true;
     }
     if (TakeSongSelectRequest()) s_reopenLobby = true;
-    if (!g_session.inSong && s_reopenLobby && launch::InSongSelect()) {
+    const auto& vote = mp::Get().vote;
+    const bool voting = vote.serial != 0;
+    const bool browser = voting && (vote.phase=="prepare" || (vote.phase=="songs" && !vote.submitted));
+    static bool wasVoting = false;
+    if (voting) {
+        if (!wasVoting && menu::Active()) menu::ReturnToRhythm();
+        s_lobbyOpen = s_reopenLobby = false;
+    } else if (wasVoting && mp::Get().inRoom) {
+        if (mp::Get().roomState=="playing") s_reopenLobby = true;
+        else s_lobbyOpen = true;
+    }
+    wasVoting = voting;
+    pause::SetBallotActive(voting && launch::InSongSelect());
+    if (!g_session.inSong && !mp::Get().inRound && !mp::Get().startPending && s_reopenLobby && launch::InSongSelect()) {
         s_lobbyOpen = true;
         s_reopenLobby = false;
     }
@@ -306,7 +320,7 @@ void OverlayFrame(IDXGISwapChain* swapChain)
     // A full-screen multiplayer screen covers the game: none of its keys may reach the game (arrows and Enter
     // would drive song select behind it).
     bool results = mp::Get().showResults && !g_session.inSong && !ClassicLobby();
-    bool screen = !s_hidden && (results || (s_lobbyOpen && !ClassicLobby()));
+    bool screen = !s_hidden && ((voting && !browser) || results || (s_lobbyOpen && !ClassicLobby()));
     auto& io = ImGui::GetIO();
     constexpr int navigation = ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
     io.ConfigFlags &= ~navigation;
@@ -343,7 +357,7 @@ void OverlayFrame(IDXGISwapChain* swapChain)
         bool open = menu::TakeOpen();
         if (row.visible && !screen)
             DrawMultiplayerRow(row, steam::French(), true);
-        if (open && !results) {
+        if (open && !results && !voting) {
             OpenMultiplayer();
             s_lobbyOpen = true;
             launch::PlayGameSound("se_ft_sys_enter_01");
@@ -358,7 +372,7 @@ void OverlayFrame(IDXGISwapChain* swapChain)
             DrawDebugPanel(&s_debugPanelOpen);
         DrawBugReport();
     }
-    bool modal = !s_hidden && !ClassicLobby() && (s_lobbyOpen || (mp::Get().showResults && !g_session.inSong));
+    bool modal = !s_hidden && (voting ? !browser : (!ClassicLobby() && (s_lobbyOpen || results)));
     const bool lobby = modal && s_lobbyOpen && !results;
     menu::SetModal(modal, lobby && ChoosingMode() ? ModeChoice() : -1,
         lobby ? CurrentConnectionPage() : menu::ConnectionPage::None);
@@ -401,6 +415,7 @@ void OverlayShutdown()
     if (!s_ready)
         return;
     s_ready = false;
+    pause::SetBallotActive(false);
     menu::SetModal(false);
     menu::SetEnabled(false);
 

@@ -43,6 +43,8 @@ bool InSongSelect();
 // ownOutfits: the performers wear this player's own outfits for that song (OwnModules) instead of the
 // host's.
 bool StartNow(const Block& block, bool ownOutfits = false);
+// Build a local launch after the server draw, without needing a previous play.
+bool StartSelected(int pv, int difficulty, int edition, const int32_t* hostModules);
 
 // This player's outfits for `pv` as song select would launch it: their saved choice per performer slot,
 // resolved (recommended, random...) into module ids. False if the game code isn't the expected version.

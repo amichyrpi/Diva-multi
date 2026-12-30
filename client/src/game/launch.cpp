@@ -167,6 +167,26 @@ bool StartNow(const Block& block, bool ownOutfits)
     return true;
 }
 
+bool StartSelected(int pv, int difficulty, int edition, const int32_t* hostModules)
+{
+    int32_t index, modules[6];
+    Block b{};
+    if (!InSongSelect() || !SafeRead(addr::StageData + stage::IndexOffset, index)
+        || !SafeCopy(b.bytes, (const void*)(StageEntryAddress(index) + BlockBegin), sizeof(b.bytes))
+        || (!hostModules && !OwnModules(pv, modules)))
+        return false;
+    if (hostModules) memcpy(modules,hostModules,sizeof(modules));
+    b.SetInt(stage::PvId, pv);
+    b.SetInt(stage::Difficulty, difficulty);
+    b.SetInt(stage::Edition, edition);
+    // Both performer arrays must describe the drawn song. Discard item masks
+    // left by a different cast (see the stage layout in docs/re-notes.md).
+    for (size_t offset : {stage::Modules, stage::Modules + sizeof(modules)})
+        memcpy(b.bytes + (offset - BlockBegin), modules, sizeof(modules));
+    memset(b.bytes + (0x120 - BlockBegin), 0, 6 * 5);
+    return StartNow(b);
+}
+
 bool OnPvGameInit(int32_t stageIndex)
 {
     // The stage data is plain writable game memory, no VirtualProtect needed.

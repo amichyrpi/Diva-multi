@@ -380,6 +380,12 @@ static void DrawRoundStatus(const mp::State& s)
         return;
     }
 
+    if (s.voteEnabled) {
+        if (mp::IsHost()) {
+            if (ImGui::Button("Start session")) mp::StartSession();
+        } else ImGui::TextUnformatted("Waiting for the host to start a session.");
+        return;
+    }
     // What the host is looking at in song select, and who doesn't have it.
     if (s.hover >= 0) {
         // Our own song list's name, else the host's (when we don't have the song), else "PV n".
@@ -553,6 +559,9 @@ static std::string RoomStatus(const mp::State& s, RoomView::Tone& tone)
         tone = RoomView::Tone::Good;
         return fr ? "Début de partie ! Passez au choix de la chanson." : "Round starting! Go to song select.";
     }
+    if (s.voteEnabled && s.roomState=="lobby")
+        return mp::IsHost() ? (fr ? "Chaque joueur peut proposer une chanson." : "Everyone can nominate a song.")
+                            : (fr ? "La session commencera au signal de l'hôte." : "The host starts the session.");
     std::string song = s.pick ? PickName(*s.pick) : (fr ? "une chanson" : "a song");
     if (s.roomState == "playing") {
         const mp::Player* me = mp::Me();
@@ -716,7 +725,8 @@ static void DrawScreens(bool* open)
             view.songLevel = songs::Level(s.pick->pv, s.pick->difficulty, s.pick->edition);
             view.songBpm = songs::Bpm(s.pick->pv);
         } else {
-            view.songHint = mp::IsHost() ? (fr ? "Choisissez une chanson" : "Open song select to pick a song")
+            view.songHint = s.voteEnabled ? (fr ? "Choix collectif" : "Group song selection")
+                : mp::IsHost() ? (fr ? "Choisissez une chanson" : "Open song select to pick a song")
                 : (fr ? "Choix de la chanson en cours..." : "The host is picking a song...");
         }
         static DWORD s_inviteCopiedAt = 0;
@@ -748,6 +758,10 @@ static void DrawScreens(bool* open)
                 mp::SetReady(!me->ready);
             break;
         case RoomAction::PickSong:
+            if (s.voteEnabled && mp::IsHost()) {
+                mp::StartSession();
+                break;
+            }
             if (view.mainMenu) {
                 menu::ReturnToRhythm();
                 s_songSelectRequested = !mp::IsHost();
@@ -1258,6 +1272,7 @@ void RequestGlyphs()
     glyphs::RequestText(GetConfig().name);
     glyphs::RequestText(GetConfig().room);
     glyphs::RequestText(s.roomName);
+    for (const auto& t : s.vote.tickets) glyphs::RequestText(t.title);
     if (s.pick)
         glyphs::RequestText(PickName(*s.pick));
     glyphs::RequestText(s.toast);
@@ -1273,8 +1288,46 @@ void RequestGlyphs()
     }
 }
 
+static void DrawBallot(const mp::Selection& v)
+{
+    static int cursor = -1, lastTick = -1;
+    s_roomOptions = false;
+    SelectionView view;
+    view.french = steam::French();
+    view.inSelector = launch::InSongSelect();
+    const auto now = GetTickCount64();
+    view.remaining = v.deadline > now ? int(v.deadline-now) : 0;
+    if (v.phase != "difficulty") cursor = -1;
+    if (v.phase != "spin") lastTick = -1;
+    view.cursor = cursor;
+    view.title = v.submittedTitle;
+    if (v.phase == "songs" && !v.submitted) {
+        const int pv = songs::Hovered();
+        if (pv >= 0) {
+            view.title = songs::Title(pv);
+            if (view.title.empty()) view.title = titles::Describe(pv);
+            glyphs::RequestText(view.title);
+        }
+    }
+    if (v.phase == "difficulty") view.step = menu::Tapped(3) ? -1 : menu::Tapped(4) ? 1 : 0;
+    if (v.phase == "difficulty")
+        view.confirm = menu::Tapped(10) || ImGui::IsKeyPressed(VK_RETURN,false)
+            || ImGui::IsNavInputTest(ImGuiNavInput_Activate,ImGuiInputReadMode_Pressed);
+    auto action = DrawSelection(v,view);
+    if ((cursor >= 0 && view.cursor != cursor) || action.tick != lastTick)
+        launch::PlayGameSound("se_ft_music_selector_select_01");
+    cursor = view.cursor;
+    lastTick = action.tick;
+    if (action.kind == SelectionAction::Pass) mp::PassSong();
+    if (action.kind == SelectionAction::Lock) mp::ChooseDifficulty(cursor);
+}
+
 void DrawRoundOverlays()
 {
+    if (mp::Get().vote.serial) {
+        DrawBallot(mp::Get().vote);
+        return;
+    }
     DrawPauseHint();
     const mp::State& s = mp::Get();
     if (s.inRound && sync::IsHolding()) {

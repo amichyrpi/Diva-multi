@@ -17,6 +17,7 @@ const (
 )
 
 type member struct {
+	chart      *int
 	c          *Client
 	ready      bool
 	playing    bool // part of the current round
@@ -36,9 +37,11 @@ type member struct {
 // Room holds one lobby. Every method takes the room lock; Client.Send never blocks,
 // so broadcasting under the lock is safe.
 type Room struct {
-	hub  *Hub
-	key  string
-	name string
+	vote   *selection
+	serial int
+	hub    *Hub
+	key    string
+	name   string
 
 	mu         sync.Mutex
 	closed     bool
@@ -78,6 +81,7 @@ func (r *Room) Close() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.closed = true
+	r.stopSelection("")
 	r.stopTicker()
 }
 
@@ -127,7 +131,10 @@ func (m *member) lacks(pv int) bool { return pv >= 0 && m.havePV == pv && !m.hav
 
 func (r *Room) snapshot() RoomMsg {
 	focus := r.focus()
-	msg := RoomMsg{Name: r.name, State: r.state, Host: r.host, Hover: r.hover, Focus: focus, Players: []PlayerInfo{},
+	if r.vote != nil {
+		r.vote.Remaining = max(0, time.Until(r.vote.deadline).Milliseconds())
+	}
+	msg := RoomMsg{VoteEnabled: true, Selection: r.vote, Name: r.name, State: r.state, Host: r.host, Hover: r.hover, Focus: focus, Players: []PlayerInfo{},
 		HoverDiff: -1, HoverEd: -1, Rounds: r.rounds}
 	if r.mode == ModeAccuracy {
 		msg.Mode = ModeAccuracy
@@ -163,6 +170,12 @@ func (r *Room) Join(c *Client) {
 	}
 	defer r.mu.Unlock()
 
+	if r.vote != nil {
+		c.room = nil
+		c.SendError("song selection in progress")
+		r.hub.enterLobby(c)
+		return
+	}
 	if len(r.members) >= MaxPlayers {
 		c.room = nil
 		c.SendError(fmt.Sprintf("room %q is full (%d players)", r.name, MaxPlayers))
@@ -219,6 +232,9 @@ func (r *Room) Detach(c *Client) bool {
 		return false
 	}
 	m.away = true
+	if r.vote != nil && r.vote.player(c.id) != nil {
+		r.stopSelection("a player disconnected")
+	}
 	log.Printf("room %q: %s lost connection (%d players)", r.name, c.name, len(r.members))
 	r.system("%s lost connection", c.name)
 	if r.host == c.id {
@@ -334,6 +350,9 @@ func (r *Room) remove(c *Client, how string) bool {
 	if e := r.members[idx].expiry; e != nil {
 		e.Stop()
 	}
+	if r.vote != nil && r.vote.player(c.id) != nil {
+		r.stopSelection("a player left")
+	}
 	r.members = append(r.members[:idx], r.members[idx+1:]...)
 	log.Printf("room %q: %s %s (%d players)", r.name, c.name, how, len(r.members))
 
@@ -369,7 +388,17 @@ func (r *Room) Handle(c *Client, env Envelope) {
 	}
 	isHost := r.host == c.id
 
+	if r.vote != nil {
+		switch env.Type {
+		case "hover", "have", "pick", "start", "ready", "mode", "title", "host":
+			return
+		}
+	}
 	switch env.Type {
+	case "session":
+		r.beginSelection(c)
+	case "entered", "vote", "charts", "difficulty":
+		r.selectionInput(c, env)
 	case "chat":
 		m, ok := decode[ChatMsg](c, env.Data)
 		if !ok {
@@ -614,6 +643,8 @@ func (r *Room) Handle(c *Client, env Envelope) {
 }
 
 func (r *Room) validatePick(isHost bool, m *PickMsg) string {
+	m.Selected = false
+	m.Modules = nil
 	if !isHost {
 		return "only the host can pick a song"
 	}
@@ -650,7 +681,7 @@ func (r *Room) startRound(isHost, force bool) string {
 	if r.state != StateLobby {
 		return "round already in progress"
 	}
-	if r.pick == nil {
+	if r.pick == nil || (r.pick.Selected && r.vote == nil) {
 		return "pick a song first"
 	}
 	// A player already away cannot receive the launch block. Keep their slot for the next song.
@@ -669,13 +700,30 @@ func (r *Room) startRound(isHost, force bool) string {
 	r.hover = -1
 	for _, m := range r.members {
 		m.playing, m.finished, m.ready, m.loaded = !m.away && !m.lacks(r.pick.PV), false, false, false
+		m.chart = nil
+		if r.vote != nil {
+			b := r.vote.player(m.c.id)
+			m.playing = !m.away && b != nil
+			m.havePV = -1
+			if m.playing {
+				m.chart = &b.chart
+				pick := *r.pick
+				pick.setChart(b.chart)
+				m.c.Send(encode("start", pick))
+			}
+		}
 		m.live, m.result = Score{}, nil
 		m.lastScore = time.Time{}
 		m.startKnown, m.started = false, false
 	}
 	log.Printf("room %q: round started, %s, %d players%s", r.name, describe(r.pick), len(r.members), map[bool]string{true: " (forced)"}[force])
-	r.system("Round started: %s", describe(r.pick))
-	r.broadcast(encode("start", r.pick))
+	if r.vote != nil {
+		r.stopSelection("")
+		r.system("Round started: %s", r.pick.Title)
+	} else {
+		r.system("Round started: %s", describe(r.pick))
+		r.broadcast(encode("start", r.pick))
+	}
 	r.broadcastState()
 	r.startTicker()
 
@@ -745,7 +793,7 @@ func (r *Room) checkRoundOver() {
 	results := []FinalResult{}
 	for _, m := range r.members {
 		if m.playing && m.result != nil {
-			results = append(results, FinalResult{ID: m.c.id, Name: m.c.name, Result: *m.result})
+			results = append(results, FinalResult{Chart: m.chart, ID: m.c.id, Name: m.c.name, Result: *m.result})
 		}
 	}
 	sort.SliceStable(results, func(i, j int) bool {
