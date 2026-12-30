@@ -234,8 +234,10 @@ native-address check the untouched footer and window margins against
 solid backgrounds. They do not execute the game animations.
 
 In the lobby, release both connection windows and keep the common button
-actor. A private loading_bg actor at priority 6 draws the first image
-mirrored across the full viewport. It sits above the moving background
+actor. The separate loading_bg actor was absent in the live lobby. Instead
+resolve the first 1920×1080 video layer of loading_bg in the button actor's
+common scene, and submit that picture mirrored at priority 6 through the
+same private actor. The picture sits above the moving background
 (priority 5) and below help_text, footer_back and nsw_menu_fotter (7, 11
 and 15). Present adds the header and chat. Only use the clipped sprite
 fallback when the native image was unavailable.

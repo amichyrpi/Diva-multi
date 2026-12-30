@@ -142,7 +142,43 @@ struct CommonLayer {
     }
 };
 CommonLayer joinWindow{"cmn_win_g"}, hostWindow{"cmn_win_y"}, actionButton{"cmn_menu_yes"};
-CommonLayer lobbyBackground{"loading_bg"};
+// An AET composition has a count and an array of 0x50-byte layers.
+// Resolve once per private actor, while its common scene is resident.
+template<size_t N>
+uintptr_t FindSceneLayer(uintptr_t comp, const char (&name)[N], unsigned char type)
+{
+    unsigned count = 0;
+    uintptr_t layers = 0;
+    if (!comp || !SafeRead(comp, count) || count > 4096 ||
+        !SafeRead(comp + 8, layers) || !layers) return 0;
+    for (unsigned i = 0; i < count; ++i) {
+        const auto layer = layers + i * 0x50;
+        uintptr_t text = 0;
+        unsigned char kind = 0;
+        char actual[N]{};
+        if (SafeRead(layer + 0x1B, kind) && kind == type && SafeRead(layer, text) &&
+            text && SafeRead(text, actual) && !memcmp(actual, name, N)) return layer;
+    }
+    return 0;
+}
+
+void* FindLobbyPicture(uintptr_t actor)
+{
+    uintptr_t common = 0, pictures = 0, video = 0, source = 0;
+    if (!actor || !SafeRead(actor + 0x10, common)) return nullptr;
+    auto group = FindSceneLayer(common, "loading_bg", 3);
+    if (!group || !SafeRead(group + 0x20, pictures)) return nullptr;
+    auto pic = FindSceneLayer(pictures, "nswgam_cmn_loading_bg_01.pic", 1);
+    unsigned short size[2]{};
+    unsigned frames = 0;
+    if (!pic || !SafeRead(pic + 0x20, video) || !video ||
+        !SafeRead(video + 4, size) || size[0] != 1920 || size[1] != 1080 ||
+        !SafeRead(video + 12, frames) || frames != 1 ||
+        !SafeRead(video + 16, source) || !source) return nullptr;
+    return reinterpret_cast<void*>(pic);
+}
+
+void* lobbyPicture;
 bool lobbyBackdropDrawn;
 ConnectionActions requestedActions, drawnActions;
 float windowOpacity;
@@ -150,7 +186,7 @@ ULONGLONG windowSince;
 
 void CloseWindows()
 {
-    lobbyBackground.Close();
+    lobbyPicture = nullptr;
     lobbyBackdropDrawn = false;
     actionButton.Close();
     requestedActions = drawnActions = {};
@@ -171,8 +207,12 @@ void TickWindows(ULONGLONG now)
         if (joinWindow.id || hostWindow.id) CloseWindows();
         windowOpacity = 1;
         if (!actionButton.id) {
-            if (actionButton.Open(11, 3)) lobbyBackground.Open(6, 3);
-            else windowsReady = false;
+            // Lobby buttons only sample animation. Their private actor can
+            // submit the image directly, without a second loading task.
+            if (actionButton.Open(6, 3)) {
+                lobbyPicture = FindLobbyPicture((uintptr_t)actionButton.actor);
+                if (!lobbyPicture) Log("menu: lobby background picture missing from the common scene");
+            } else windowsReady = false;
         }
         return;
     }
@@ -279,17 +319,6 @@ void VideoHook(void* aet, const float* matrix, void* layer, float frame, float o
 {
     if (label.aet == aet && layer) {
         const char* name = field<const char*>(layer, 0);
-        if (aet == lobbyBackground.actor) {
-            if (!name || strcmp(name, "nswgam_cmn_loading_bg_01.pic")) return;
-            // Mirror the same full-size sprite as the standalone lobby.
-            // Only the private layer's draw matrix changes.
-            alignas(16) float m[16];
-            memcpy(m, matrix, sizeof(m));
-            m[0] = -m[0];
-            m[3] = 1920.f - m[3];
-            lobbyBackdropDrawn = true;
-            return drawVideo(aet, m, layer, frame, opacity);
-        }
         if (label.action || label.panel) {
             // Transform only this actor's video submissions. Each stock
             // dialog also has a viewport dimmer and each stock action a
@@ -485,20 +514,17 @@ void DrawAction(void* aet, const ActionPlate& plate, ActionPlate& drawn)
 
 void AetHook(void* aet)
 {
-    if (aet == lobbyBackground.actor && lobbyBackground.Valid()) {
-        if (IsLobby(connection) && Active()) {
-            // loading_bg is a five-image sequence. The first ten frames
-            // contain the lobby image. Never advance to the other four.
-            auto& frame = field<float>(aet, 0x8C);
-            const float saved = frame;
-            frame = 0.f;
-            DrawFiltered(aet, nullptr);
-            frame = saved;
-        }
-        return;
-    }
     if (aet == actionButton.actor && actionButton.Valid()) {
         if (connection != ConnectionPage::None && Active()) {
+            if (IsLobby(connection) && lobbyPicture && !lobbyBackdropDrawn) {
+                // Match the standalone lobby's horizontal flip, using the
+                // game's complete 1920x1080 picture behind both footer strips.
+                alignas(16) const float mirror[16] = {
+                    -1,0,0,1920, 0,1,0,0, 0,0,1,0, 0,0,0,1
+                };
+                drawVideo(aet, mirror, lobbyPicture, 0.f, 1.f);
+                lobbyBackdropDrawn = true;
+            }
             for (int i = 0; i < ConnectionActions::Count; ++i)
                 DrawAction(aet, requestedActions.plates[i], drawnActions.plates[i]);
         }
