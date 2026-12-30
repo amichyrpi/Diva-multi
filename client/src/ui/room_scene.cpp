@@ -1023,17 +1023,37 @@ void PlayerMenu(const Ctx& c, const mp::State& s, int& menuPlayer, RoomAction& a
 static void DuetIcon(const Ctx& c, float x, float y, float scale, bool selected,
     ImU32 ink, ImU32 rim, ImU32 depth, ImU32 edge)
 {
-    const float u = c.s * scale;
+    // Turn the left microphone away and tip the handles toward the viewer,
+    // then roll the pair clockwise like the Customize icon.
+    constexpr float roll = 18.f * IM_PI / 180.f;
+    constexpr float yaw = -24.f * IM_PI / 180.f;
+    constexpr float pitch = 18.f * IM_PI / 180.f;
+    constexpr float camera = 180.f;
+    const float cr = std::cos(roll), sr = std::sin(roll);
+    const float cy = std::cos(yaw), sy = std::sin(yaw);
+    const float cp = std::cos(pitch), sp = std::sin(pitch);
     auto point = [&](float side, float a, float b, float dx = 0.f, float dy = 0.f) {
-        return c.P(x + scale * (.707107f * (a + side*b) + dx),
-                   y + scale * (.707107f * (b - side*a) + dy));
+        const float px = .707107f * (a + side*b) * 1.10f; // keep the projected pair at menu width
+        const float py = .707107f * (b - side*a);
+        const float tx = cy*px + sy*sp*py, ty = cp*py;
+        const float z = sy*px - cy*sp*py;
+        const float k = camera / (camera + z);
+        // Center the projected bounds. Keep the shadow parallel to the label's.
+        return c.P(x + scale * ((cr*tx - sr*ty)*k - 8.f + dx),
+                   y + scale * ((sr*tx + cr*ty)*k - 7.f + dy));
     };
     auto silhouette = [&](float border, float dx, float dy, ImU32 color) {
         for (float side : {-1.f,1.f}) {
             auto p = [&](float a, float b) { return point(side,a,b,dx,dy); };
             c.dl->AddQuadFilled(p(-12-border,-34),p(12+border,-34),
                 p(7+border,56+border),p(-7-border,56+border),color);
-            c.dl->AddCircleFilled(p(0,-42), (22+border)*u, color, 48);
+            // Project the whole rim so the far capsule foreshortens with its grip.
+            ImVec2 head[48];
+            for (int i = 0; i < IM_ARRAYSIZE(head); ++i) {
+                const float angle = 2.f * IM_PI * i / IM_ARRAYSIZE(head);
+                head[i] = p((22+border)*std::cos(angle), -42+(22+border)*std::sin(angle));
+            }
+            c.dl->AddConvexPolyFilled(head, IM_ARRAYSIZE(head), color);
         }
     };
     if (selected) {
@@ -1047,7 +1067,8 @@ static void DuetIcon(const Ctx& c, float x, float y, float scale, bool selected,
     for (float side : {-1.f,1.f}) {
         for (int i = 0; i < 2; ++i) {
             float b = -53.f + i*7, w = 10.f + i*4;
-            c.dl->AddLine(point(side,-w,b),point(side,w,b), selected ? rim : White, 3.5f*u);
+            c.dl->AddQuadFilled(point(side,-w,b-1.75f), point(side,w,b-1.75f),
+                point(side,w,b+1.75f), point(side,-w,b+1.75f), selected ? rim : White);
         }
     }
 }
