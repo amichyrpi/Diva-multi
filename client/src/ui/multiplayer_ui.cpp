@@ -559,9 +559,9 @@ static std::string RoomStatus(const mp::State& s, RoomView::Tone& tone)
         tone = RoomView::Tone::Good;
         return fr ? "Début de partie ! Passez au choix de la chanson." : "Round starting! Go to song select.";
     }
+    // The voting instructions already scroll in the lobby footer.
     if (s.voteEnabled && s.roomState=="lobby")
-        return mp::IsHost() ? (fr ? "Chaque joueur peut proposer une chanson." : "Everyone can nominate a song.")
-                            : (fr ? "La session commencera au signal de l'hôte." : "The host starts the session.");
+        return {};
     std::string song = s.pick ? PickName(*s.pick) : (fr ? "une chanson" : "a song");
     if (s.roomState == "playing") {
         const mp::Player* me = mp::Me();

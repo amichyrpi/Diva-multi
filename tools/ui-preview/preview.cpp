@@ -325,6 +325,11 @@ int main(int argc, char** argv)
         ImGui_ImplDX11_NewFrame();
         ImGui::NewFrame();
         ImGui::GetBackgroundDrawList()->AddImage((ImTextureID)bgTex.srv, ImVec2(0, 0), io.DisplaySize);
+        if (mode == "vote") {
+            // Change the menu under a blank part of the translucent voting bar.
+            ImGui::GetBackgroundDrawList()->AddRectFilled({ox+20*k,1000*k},{ox+40*k,1050*k},
+                frame < 60 ? IM_COL32_BLACK : IM_COL32_WHITE);
+        }
         if (native) {
             // Simulate an existing engine frame. Only form content and
             // the small localized title region should change its pixels.
@@ -599,6 +604,16 @@ int main(int argc, char** argv)
         ctx->CopyResource(staging, rt);
         D3D11_MAPPED_SUBRESOURCE map;
         ctx->Map(staging, 0, D3D11_MAP_READ, 0, &map);
+        if (mode == "vote" && ox >= 0) {
+            static int dark;
+            auto* row = static_cast<unsigned char*>(map.pData) + int(1025*k)*map.RowPitch;
+            int value = row[4*int(ox+30*k)+1];
+            if (frame == 59) dark = value;
+            else if (value - dark < 20) {
+                fprintf(stderr,"song menu hidden behind voting bar\n");
+                return 26;
+            }
+        }
         if (mode == "results" && (beforeRecords || frame == 59) && ox >= 0) {
             // Compare both columns before and after the late record notifications.
             // Only first place's completion and second place's score should change.

@@ -1574,6 +1574,22 @@ static void DrawCover(const Ctx& c, int pv, float x, float y, float side)
         c.dl->AddRectFilled(c.P(x,y),c.P(x+side,y+side),IM_COL32(92,105,125,255));
 }
 
+static void DrawWinnerArrow(const Ctx& c, const char* name, float cx, float cy, float fade)
+{
+    const auto* arrow = sprites::Find(set::SongSelect,name);
+    if (!arrow || arrow->size.x <= 0 || fade <= 0) return;
+    const float w = 52, h = w*arrow->size.y/arrow->size.x;
+    auto draw = [&](float dx, float dy, ImU32 color) {
+        sprites::Draw(c.dl,*arrow,c.P(cx+dx-w/2,cy+dy-h/2),c.P(cx+dx+w/2,cy+dy+h/2),Alpha(color,fade));
+    };
+    // A teal edge keeps the white sprite visible over light artwork.
+    for (int i = 0; i < 8; ++i) {
+        const float a = i * IM_PI/4;
+        draw(3*std::cos(a),3*std::sin(a),TealDark);
+    }
+    draw(0,0,White);
+}
+
 static void SelectionBar(const Ctx& c, const std::string& count)
 {
     if (!Spr(c,set::SongSelect,"HEADER",0,970))
@@ -1600,11 +1616,7 @@ SelectionAction DrawSelection(const mp::Selection& v, SelectionView& view)
             | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoNav);
         c.dl = ImGui::GetWindowDrawList();
         c.dl->PushClipRect(c.P(0,970),c.P(1920,1080),false);
-        // The lobby header is translucent. Replace the selector's key
-        // legends behind it with the same backdrop used by the lobby.
-        c.dl->AddRectFilled(c.P(0,970),c.P(1920,1080),IM_COL32(60,190,210,255));
-        if (auto* bg = sprites::Find(set::Common,"LOADING_BG_01"))
-            sprites::Draw(c.dl,*bg,c.P(1920,0),c.P(0,1080));
+        // Composite the translucent header directly over the live selector.
         SelectionBar(c,count);
         Text(c,60,1000,timer.c_str(),heading);
         if (prepare) {
@@ -1639,10 +1651,11 @@ SelectionAction DrawSelection(const mp::Selection& v, SelectionView& view)
         const float pos = 24 - 24*(1-t)*(1-t)*(1-t);
         const int center = int(std::floor(pos+.5f));
         const int current = (v.winner + center - 24 + 24*n) % n;
+        constexpr float pitch = 526, sideCover = 344, centerCover = 502;
         for (int j=-3;j<=3;++j) {
             const auto& ticket = v.tickets[(current+j+n*4)%n];
-            const float dist = center+j-pos, x = 960+dist*502;
-            const float k = std::max(0.f,1-std::abs(dist)), side = 344+158*k;
+            const float dist = center+j-pos, x = 960+dist*pitch;
+            const float k = std::max(0.f,1-std::abs(dist)), side = sideCover+(centerCover-sideCover)*k;
             if (x+side/2 < 0 || x-side/2 > 1920) continue;
             const float l = x-side/2, y = 536-side/2;
             // With a single nomination the game's own Random jackets fill
@@ -1653,9 +1666,15 @@ SelectionAction DrawSelection(const mp::Selection& v, SelectionView& view)
                 if (Spr(c,set::SongSelect,random,l,y,side/502)) continue;
             }
             DrawCover(c,ticket.pv,l,y,side);
+            // Follow the winning jacket into place. A fixed pair of arrows
+            // would overlap the other jackets as they scroll past.
+            if (center+j == 24 && dist < .25f) {
+                const float fade = 1 - dist*4;
+                const float gap = pitch - (centerCover+sideCover)/2;
+                DrawWinnerArrow(c,"STARTSETTING_ARROW_RIGHT_SEL",l-gap/2,536,fade);
+                DrawWinnerArrow(c,"STARTSETTING_ARROW_LEFT_SEL",l+side+gap/2,536,fade);
+            }
         }
-        Spr(c,set::SongSelect,"STARTSETTING_ARROW_RIGHT_SEL",621,502);
-        Spr(c,set::SongSelect,"STARTSETTING_ARROW_LEFT_SEL",1223,502);
         ResultText(c,v.tickets[current].title,960,205,1490,54,White,true);
         ResultText(c,v.tickets[current].player,960,864,910,44,White,true);
         action.tick = center;
