@@ -4,8 +4,6 @@ Play **Hatsune Miku: Project DIVA Mega Mix+** (Steam) with friends in project se
 
 Join a room with friends, nominate songs together and pick your own difficulty. Everyone starts at the same moment. You get a live leaderboard while you play and shared results at the end.
 
-> Work in progress. It works and you can play with it, but expect some rough edges.
-
 ## Features
 
 - The host starts a session. Everyone can nominate a song or pass.
