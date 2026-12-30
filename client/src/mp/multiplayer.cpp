@@ -14,6 +14,7 @@
 #include "../ui/own_avatar.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <windows.h>
 #include <nlohmann/json.hpp>
@@ -303,6 +304,8 @@ void Kick(int playerId) { Send("kick", { { "id", playerId } }); }
 // Out of the room (left or kicked): forget its state. A song in progress goes on as a solo play.
 static void ClearRoom()
 {
+    s.showResults = s.localResult = false;
+    s.resultRound = 0;
     s.inRoom = false;
     s.players.clear();
     s.pick.reset();
@@ -328,7 +331,9 @@ static void ResetRound()
 {
     s.scores.clear();
     s.scoresAt = 0;
-    s.showResults = false;
+    s.showResults = s.localResult = false;
+    s.resultRound = 0;
+    s.results.clear();
     s_finishSent = false;
     s.finishedSelf = false;
     s_lastScoreSent = 0;
@@ -518,6 +523,9 @@ static void OnResults(const json& d)
         f.failed = r.value("failed", false);
         s.results.push_back(std::move(f));
     }
+    s.resultPick = s.pick;
+    s.resultAccuracy = s.mode == "accuracy";
+    s.resultRound = d.value("round", 0);
     s.showResults = true;
     s.inRound = s.startPending = false;
     DisarmBarrier();
@@ -580,6 +588,15 @@ static void Handle(const std::string& raw)
         OnScores(d);
     } else if (type == "results") {
         OnResults(d);
+    } else if (type == "record") {
+        // Later animation updates never reopen a dismissed board.
+        if (s.resultRound && s.resultRound == d.value("round", 0)) {
+            for (auto& row : s.results) {
+                if (row.id != d.value("id", -1) || row.failed) continue;
+                row.scoreRecord |= d.value("score", false);
+                row.completionRecord |= d.value("completion", false);
+            }
+        }
     } else if (type == "countdown") {
         // 3, 2, 1 before `go` (0.5 s apart). Only drawn and heard by players who are in the round.
         s.countdown = d.value("n", 0);
@@ -642,8 +659,9 @@ static void SendFinish(bool fromResultScreen)
     const GameState& g = g_session.state;
     json result;
     if (fromResultScreen && g.resultOk) {
+        s.localResult = true;
         result = {
-            { "score", g.score }, { "combo", g.maxCombo }, { "completion", g.resultCompletion },
+            { "score", g.score }, { "combo", g.maxCombo }, { "completion", std::round(g.resultCompletion * 100.0) / 100.0 },
             { "cool", g.cool }, { "fine", g.fine }, { "safe", g.safe }, { "sad", g.sad }, { "worst", g.worst },
             { "grade", g.grade }, { "maxCombo", g.maxCombo }, { "failed", g.grade == (int32_t)FinalGrade::Failed },
         };
@@ -665,6 +683,7 @@ void OnGameEvent(const GameEvent& e)
 
     switch (e.type) {
     case GameEventType::PvGameInit: {
+        s.localResult = false;
         // Anyone but the host starting a song on their own plays it solo: the room never hears of it.
         if (!e.overridden && !IsHost() && !s.inRound && !s.startPending)
             AddChat(ChatLine::System, "", "You started a song on your own: it's a solo play, not part of the room's round.");
@@ -908,6 +927,20 @@ void Tick()
     if (s.conn != Conn::Online)
         return;
 
+    // Finish is sent on result init. The game reveals new records later,
+    // sometimes after our board has closed or while waiting for other players.
+    if (s.localResult && !s.reconnecting && !s.inRound && !s.results.empty()) {
+        for (auto& row : s.results) {
+            if (row.id != s.myId || row.failed) continue;
+            if ((g_session.scoreRecord && !row.scoreRecord) || (g_session.completionRecord && !row.completionRecord)) {
+                row.scoreRecord |= g_session.scoreRecord;
+                row.completionRecord |= g_session.completionRecord;
+                if (s.resultRound)
+                    Send("record", {{"round",s.resultRound},{"score",row.scoreRecord},{"completion",row.completionRecord}});
+            }
+            break;
+        }
+    }
     if (!launch::InSongSelect())
         s_songSelectSince = 0;
     else if (!s_songSelectSince)

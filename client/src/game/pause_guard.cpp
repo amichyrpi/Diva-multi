@@ -1,6 +1,7 @@
 #include "pause_guard.h"
 #include "memory.h"
 #include "main_menu.h"
+#include "session.h"
 #include "launch.h"
 #include "../core/log.h"
 
@@ -120,7 +121,7 @@ bool RawTap(void* input, int button)
 static bool __fastcall ButtonHook(void* input, int button)
 {
     bool pressed = s_buttonOriginal(input, button);
-    if (pressed && menu::Modal() && launch::InSongSelect() && (button == 9 || button == 10 || button == 145))
+    if (pressed && menu::Modal() && (g_session.inResult || launch::InSongSelect()) && (button == 9 || button == 10 || button == 145))
         return false;
     // Song select's confirm: the room's rules may say no (only that one caller, never the other menus' confirm).
     if (pressed && button == 10 && (uintptr_t)_ReturnAddress() == addr::SongSelectConfirmRet) {

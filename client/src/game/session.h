@@ -12,6 +12,7 @@ struct Session {
     bool inResult = false; // on the result screen of the last song
     int32_t pvId = -1;     // the launched song (stage entry, at task_pv_game_init_pv)
 
+    bool scoreRecord = false, completionRecord = false; // native result animations, retained until the next song
     GameState state{};
     StageState stage{};
 

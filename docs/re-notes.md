@@ -55,6 +55,18 @@ the vtable (`0x140C821F0`) with `lea rax, [vtable]; mov [task_ptr], rbx; lea rdx
 Slots as ReDIVA's `app::Task`: 0 dtor, 1 init (`0x1401E80B0`), 2 ctrl, 3 dest, 4/5 disp/basic. The bodies are
 virtualized, so the mod swaps vtable slot 1 to learn when the result screen opens.
 
+The game starts the score and completion record animations independently, after init. The result
+AET roots are ` eff_record_scorebord_total` (including a leading space on v1.03) and
+`eff_record_acv_02`. Observe these in the existing AET draw hook and retain both flags until
+the next song. The client can then send them after the server announces a completed round,
+even when the local result screen closes before the last player finishes.
+
+For the multiplayer layout, the result set is `SPR_NSWGAM_RESULT` (index 2980). Its
+`win_arcard_slide loop` uses nine 1080 × 52 rows starting at (685, 381), with the total at
+(685, 848). The background, jacket and logo come from the played PV's select set. The native
+`jk_img_loop` places the jacket at (362, 635) at 90% scale with 7° rotation. The separate
+`logo_img_loop` uses (368, 889) at 70%. These coordinates refer to sprite centres in 1080p.
+
 ## Tooling
 
 `tools/re/` (capstone + pefile, see requirements.txt): `dre.py` helpers, `mksig.py <va> <len>` signature generator, `sigcheck.py` verifies sigs.cpp against the exe. Used for string/xref search and signature generation.

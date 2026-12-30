@@ -50,6 +50,7 @@ lobby --(host start, everyone ready, song picked)--> playing --(everyone finishe
 | `loaded` | `{}` | this player's song finished loading and is held on NOW LOADING |
 | `score` | `{score, combo, completion, cool, fine, safe, sad, worst, started?}` | while playing, ~10 Hz. Live values. `started` (optional): the song is really playing (not still loading); the leaderboard shows a player who hasn't started 2 s after `go` as lagging |
 | `finish` | `{result}` | song over. `result` = same fields as `score` plus `grade`, `maxCombo`, `failed` (bool) |
+| `record` | `{round, score?, completion?}` | after `results`, boolean flags from the local game's score and completion record animations. The server associates these self-reported flags with the sender's finished, non-failed entry and ignores duplicates and stale rounds |
 
 ## Server -> client
 
@@ -62,7 +63,8 @@ lobby --(host start, everyone ready, song picked)--> playing --(everyone finishe
 | `countdown` | `{n}` | everyone has loaded (or the load timeout passed): `n` = 3, 2, 1, one step (0.5 s) apart, then `go`. Older clients ignore it and just start 1.5 s later |
 | `go` | `{}` | the countdown is over: release the hold and play |
 | `scores` | `{players: [{id, name, score, combo, completion, finished, failed?, loading?, lag?}]}` | ~10 Hz while playing, sorted by score. `loading`: still on the loading screen (before `go`). `lag`: after `go`, no live score for 2 s, or the song still isn't playing 2 s after `go` (`score.started`), or the connection is lost |
-| `results` | `{players: [{id, name, result, place}]}` | end of round, sorted by score |
+| `results` | `{round?, players: [{id, name, result, place}]}` | final standings in room ranking order. A positive round number enables record updates |
+| `record` | `{round, id, score?, completion?}` | update just this player's personal best badges on the matching results screen, even if the native animations arrived separately |
 | `kicked` | `{room}` | the host removed you; you are in no room now |
 | `rooms` | `{rooms: [{name, host, players, playing}]}` | the open rooms, sent to players connected but in no room (after `welcome`, after leaving or a kick) and again ~150 ms after any room change; sorted by name |
 | `error` | `{message}` | refused request, connection stays open (e.g. a room is full: 8 players max) |

@@ -1061,10 +1061,10 @@ static void DrawResults(const mp::State& s)
         ImGui::End();
         return;
     }
-    if (s.pick) {
-        ImGui::TextColored(Accent, "%s", PickName(*s.pick).c_str());
+    if (s.resultPick) {
+        ImGui::TextColored(Accent, "%s", PickName(*s.resultPick).c_str());
         ImVec4 detailColor;
-        std::string detail = PickDetail(*s.pick, detailColor);
+        std::string detail = PickDetail(*s.resultPick, detailColor);
         ImGui::SameLine();
         ImGui::TextColored(detailColor, "%s", detail.c_str());
     }
@@ -1292,8 +1292,13 @@ void DrawRoundOverlays()
         if (s_classic) DrawResults(s);
         else {
             WantEscape();
-            if (DrawRoundResults(s, steam::French()) || EscapePressed() || ImGui::IsKeyPressed(VK_RETURN, false) || menu::Tapped(9))
+            if (DrawRoundResults(s, steam::French()) || EscapePressed() || ImGui::IsKeyPressed(VK_RETURN, false)
+                || menu::Tapped(9) || menu::Tapped(10)
+                || ImGui::IsNavInputTest(ImGuiNavInput_Activate, ImGuiInputReadMode_Pressed)
+                || ImGui::IsNavInputTest(ImGuiNavInput_Cancel, ImGuiInputReadMode_Pressed)) {
                 mp::DismissResults();
+                launch::PlayGameSound("se_ft_sys_enter_01");
+            }
         }
     }
     DrawConnectionLost(s);

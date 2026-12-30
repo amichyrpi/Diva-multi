@@ -205,13 +205,25 @@ type ScoresMsg struct {
 }
 
 type FinalResult struct {
-	ID     int    `json:"id"`
-	Name   string `json:"name"`
-	Result Result `json:"result"`
-	Place  int    `json:"place"`
+	ID               int    `json:"id"`
+	Name             string `json:"name"`
+	Result           Result `json:"result"`
+	Place            int    `json:"place"`
+	ScoreRecord      bool   `json:"scoreRecord,omitempty"`
+	CompletionRecord bool   `json:"completionRecord,omitempty"`
+}
+
+// The native record animations can appear after the standings have gone out.
+// Clients report only their own two flags. The server supplies the player ID.
+type RecordMsg struct {
+	Round      int  `json:"round"`
+	ID         int  `json:"id,omitempty"`
+	Score      bool `json:"score,omitempty"`
+	Completion bool `json:"completion,omitempty"`
 }
 
 type ResultsMsg struct {
+	Round   int           `json:"round"`
 	Players []FinalResult `json:"players"`
 }
 

@@ -51,6 +51,7 @@ struct FinalResult {
     int cool = 0, fine = 0, safe = 0, sad = 0, worst = 0;
     double completion = 0;
     bool failed = false;
+    bool scoreRecord = false, completionRecord = false;
 };
 
 // An open room on the server, for the room list shown before joining one.
@@ -95,6 +96,10 @@ struct State {
     uint32_t scoresAt = 0;          // GetTickCount() of the last `scores` message
     std::vector<FinalResult> results; // last round
     bool showResults = false;
+    std::optional<Pick> resultPick; // freeze the played chart while the host browses
+    bool resultAccuracy = false;
+    int resultRound = 0; // zero on older servers
+    bool localResult = false; // the current native result belongs to this round
 
     bool inRound = false;      // this player is part of the round being played
     bool finishedSelf = false; // we reported our result (failed, quit or finished) and the others may still be playing

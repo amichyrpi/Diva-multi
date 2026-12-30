@@ -209,6 +209,47 @@ func TestFullRound(t *testing.T) {
 	guest.expectRoom(func(r RoomMsg) bool { return r.State == StateLobby && !r.Players[0].Playing })
 }
 
+func TestNativeResultRecords(t *testing.T) {
+	url := startServer(t)
+	host, guest := connect(t, url, "Host"), connect(t, url, "Guest")
+	joinInOrder(host, guest, "r")
+	for round := 1; round <= 2; round++ {
+		guest.send("ready", ReadyMsg{Ready: true})
+		host.expectRoom(func(r RoomMsg) bool { return len(r.Players) == 2 && r.Players[1].Ready })
+		host.send("start", validPick(54))
+		guest.expect("start", nil)
+		host.send("finish", FinishMsg{Result: Result{Grade: 3}})
+		guest.send("finish", FinishMsg{Result: Result{Grade: 4, Failed: round == 2}})
+		var res ResultsMsg
+		host.expect("results", &res)
+		guest.expect("results", nil)
+		if res.Round != round || len(res.Players) != 2 || res.Players[0].ScoreRecord {
+			t.Fatalf("unexpected results: %+v", res)
+		}
+		check := func(want RecordMsg) {
+			for _, c := range []*testClient{host, guest} {
+				var got RecordMsg
+				c.expect("record", &got)
+				if got != want {
+					t.Fatalf("got %+v, want %+v", got, want)
+				}
+			}
+		}
+		host.send("record", RecordMsg{Round: round - 1, Completion: true})
+		host.send("record", RecordMsg{Round: round, ID: guest.id, Score: true})
+		check(RecordMsg{Round: round, ID: host.id, Score: true})
+		host.send("record", RecordMsg{Round: round, Score: true})
+		host.send("record", RecordMsg{Round: round, Completion: true})
+		check(RecordMsg{Round: round, ID: host.id, Score: true, Completion: true})
+		guest.send("record", RecordMsg{Round: round, Completion: true})
+		if round == 1 {
+			check(RecordMsg{Round: round, ID: guest.id, Completion: true})
+		} else {
+			guest.expectNoneBeforeMarker("record")
+		}
+	}
+}
+
 func TestHostLeavesMidRound(t *testing.T) {
 	url := startServer(t)
 	host := connect(t, url, "Host")

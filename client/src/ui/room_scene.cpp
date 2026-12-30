@@ -1292,48 +1292,248 @@ bool DrawAddressSetup(bool french, std::string& url, std::string& token,
     return done;
 }
 
+namespace {
+constexpr ImU32 ResultInk = IM_COL32(12,54,79,255);
+
+bool ResultSprite(const Ctx& c, const char* name, float x, float y, float w, float h)
+{
+    auto* sp = sprites::Find(set::Result,name);
+    if (!sp) return false;
+    sprites::Draw(c.dl,*sp,c.P(x,y),c.P(x+w,y+h));
+    return true;
+}
+
+void ResultText(const Ctx& c, const std::string& text, float x, float cy, float width, float px,
+    ImU32 color = ResultInk, bool outline = false)
+{
+    Style st{Font::Bold,px,color,outline ? ResultInk : 0,3,1};
+    while (st.px > 18 && TextW(st,text.c_str()) > width-6) --st.px;
+    c.dl->PushClipRect(c.P(x-width/2,cy-px),c.P(x+width/2,cy+px),true);
+    Text(c,x-std::min(width-6,TextW(st,text.c_str()))/2,cy-st.px/2,text.c_str(),st);
+    c.dl->PopClipRect();
+}
+
+// The game's completion digits have their own outlines, decimal point and percent sign.
+void Completion(const Ctx& c, double value, float x, float y, float scale)
+{
+    char text[32];
+    snprintf(text,sizeof(text),"%.2f%%",std::floor(std::clamp(value,0.,999.)*100+1e-6)/100);
+    if (!sprites::Find(set::Result,"TXT_AHV_NUM_00") || !std::isfinite(value)) {
+        ResultText(c,text,x,y,374*scale,70*scale,White,true);
+        return;
+    }
+    float left = x - ((strlen(text)-2)*60.f+20+56)*scale/2;
+    for (const char* p = text; *p; ++p) {
+        char digit[24];
+        snprintf(digit,sizeof(digit),"TXT_AHV_NUM_0%c",*p);
+        const char* key = *p == '.' ? "TXT_AHV_NUM_DOT" : *p == '%' ? "TXT_AHV02" : digit;
+        const float advance = (*p == '.' ? 20 : *p == '%' ? 56 : 60)*scale;
+        if (auto* sp = sprites::Find(set::Result,key))
+            Spr(c,set::Result,key,left+advance/2-sp->size.x*scale/2,y-sp->size.y*scale/2,scale);
+        left += advance;
+    }
+}
+
+void ResultNumber(const Ctx& c, int value, float x, float y, bool large = false)
+{
+    const std::string text = std::to_string(value);
+    const auto* strip = sprites::Find(set::Result,large ? "SCO_NUM46X44" : "SCO_NUM34X32");
+    const float step = std::min(large ? 46.f : 34.f,284.f/text.size());
+    if (!strip || value < 0) {
+        ResultText(c,text,x,y,290,step+6,White,true);
+        return;
+    }
+    // Thirteen cells per strip, each with a one-pixel transparent gutter.
+    const float du = (strip->uv1.x-strip->uv0.x)/13;
+    float left = x-step*text.size()/2;
+    for (char ch : text) {
+        auto sprite = *strip;
+        sprite.uv0.x += (ch-'0')*du;
+        sprite.uv1.x = sprite.uv0.x+du;
+        sprites::Draw(c.dl,sprite,c.P(left-1,y-step/2),c.P(left+step+1,y+step/2));
+        left += step;
+    }
+}
+
+void ResultGrade(const Ctx& c, const mp::FinalResult& r, float x, float y, float width, float height, bool fr)
+{
+    const char* grades[] = {"TXT_NCLR","VALUE_MSTK","VALUE_STD","VALUE_GRT","VALUE_EXT","VALUE_PFCT"};
+    const char* labels[] = {"Not Clear","Cheap","Standard","Great","Excellent","Perfect"};
+    int grade = r.failed || unsigned(r.grade)>5 ? 0 : r.grade;
+    const bool quit = r.failed && !r.maxCombo && !r.grade;
+    if (!quit) {
+        if (auto* sp = sprites::Find(set::Result,grades[grade])) {
+            float k = std::min({1.f,width/sp->size.x,height/sp->size.y});
+            Spr(c,set::Result,grades[grade],x-sp->size.x*k/2,y-sp->size.y*k/2,k);
+            return;
+        }
+    }
+    ResultText(c,quit ? (fr ? "Abandon" : "Quit") : labels[grade],x,y,width,height*.78f,White,true);
+}
+
+void RecordBadge(const Ctx& c, float x, float cy, float width)
+{
+    if (!Spr(c,set::Result,"TXT_RCD",x-width/2,cy-34*width/372,width/372))
+        MenuText(c,GetFonts().menuLabel,x,cy,"NEW RECORD!",width*.121f,Align::Center,
+            IM_COL32(255,215,35,255),IM_COL32(206,72,0,255));
+}
+
+void ResultSong(const Ctx& c, const mp::Pick* pick, bool fr, bool accuracy)
+{
+    const int pv = pick ? pick->pv : -1;
+    const auto art = sprites::RequestResultArt(pv);
+    auto* vp = ImGui::GetMainViewport();
+    c.dl->AddRectFilled(vp->Pos,{vp->Pos.x+vp->Size.x,vp->Pos.y+vp->Size.y},ResultInk);
+    const auto* bg = art.background ? art.background : sprites::Find(set::Result,"SONG_BG_DUMMY");
+    if (!bg) bg = art.jacket;
+    if (bg) sprites::Draw(c.dl,*bg,c.P(0,0),c.P(1920,1080));
+    else c.dl->AddRectFilledMultiColor(c.P(0,0),c.P(1920,1080),TealDark,IM_COL32(0,178,205,255),ResultInk,ResultInk);
+    c.dl->AddRectFilledMultiColor(c.P(0,670),c.P(1920,1080),0,0,IM_COL32(0,0,0,170),IM_COL32(0,0,0,170));
+
+    // jk_img_loop and logo_img_loop use a 90% jacket rotated seven degrees
+    // around its centre, with a separate shadow, and an unrotated 70% logo.
+    auto tilted = [&](const sprites::Sprite* sp, float x, float y, float alpha) {
+        if (!sp) return;
+        int first = c.dl->VtxBuffer.Size;
+        sprites::Draw(c.dl,*sp,c.P(x-225.9f,y-225.9f),c.P(x+225.9f,y+225.9f),Alpha(White,alpha));
+        const ImVec2 center = c.P(x,y);
+        constexpr float angle = 7.f*IM_PI/180;
+        for (int i=first; i<c.dl->VtxBuffer.Size; ++i) {
+            auto& pos = c.dl->VtxBuffer[i].pos;
+            float dx = pos.x-center.x, dy = pos.y-center.y;
+            pos = {center.x+dx*std::cos(angle)-dy*std::sin(angle),center.y+dx*std::sin(angle)+dy*std::cos(angle)};
+        }
+    };
+    tilted(sprites::Find(set::Result,"SONG_JK_SDW"),389,666,.5f);
+    const auto* jacket = art.jacket ? art.jacket : sprites::Find(set::Result,"SONG_JK_DUMMY");
+    if (!jacket) jacket = sprites::Find(set::Common,"SONG_JK_DUMMY");
+    tilted(jacket,362,635,1);
+    if (art.logo) sprites::Draw(c.dl,*art.logo,c.P(67,784),c.P(669,994));
+    const std::string title = pick && !pick->title.empty() ? pick->title : pv >= 0 ? titles::Describe(pv) : "";
+    ResultText(c,title,360,art.logo ? 1026.f : 908.f,646,art.logo ? 33.f : 48.f,White,true);
+
+    if (!Spr(c,set::Result,"MIX_BELT_01",277,118))
+        c.dl->AddRectFilled(c.P(288,122),c.P(1230,182),White);
+    const char* mode = accuracy ? (fr ? "MULTI / PRÉCISION" : "MULTI / ACCURACY") : "MULTI / SCORE";
+    MenuText(c,GetFonts().menuLabel,626,151,mode,48,Align::Center,IM_COL32(27,180,236,255));
+    if (pick) {
+        const int d = pick->edition ? 4 : std::clamp(pick->difficulty,0,4);
+        const char* levels[] = {"MIX_ESY","MIX_NML","MIX_HRD","MIX_EXT","MIX_EXEXT"};
+        const char* labels[] = {"EASY","NORMAL","HARD","EXTREME","EXTRA EXTREME"};
+        if (!Spr(c,set::Result,levels[d],875,121)) {
+            c.dl->AddRectFilled(c.P(875,122),c.P(1580,182),DifficultyColor(d));
+            ResultText(c,labels[d],1228,152,650,44);
+        }
+    }
+}
+
+void ResultRow(const Ctx& c, int i, float y, float h)
+{
+    const char* key = i == 0 ? "SCOREBORD_ARCADE_01" : i%2 ? "SCOREBORD_ARCADE_02" : "SCOREBORD_ARCADE_03";
+    if (!ResultSprite(c,key,685,y,1080,h))
+        c.dl->AddRectFilled(c.P(685,y),c.P(1757,y+h),i%2 ? IM_COL32(212,230,231,236) : Alpha(White,.91f));
+}
+
+constexpr const char* Judgments[] = {"VALU_COOL","VALU_FINE","VALU_SAFE","VALU_SAD","VALU_WORST","VALU_COMBO"};
+constexpr const char* JudgmentText[] = {"COOL","GOOD","SAFE","BAD","MISS","COMBO"};
+
+// Keep the nine 52px rows and the total strip of win_arcard_slide.
+// The native count and percentage columns become side-by-side player results.
+void CompareResults(const Ctx& c, const mp::State& s, bool fr)
+{
+    for (int i=0; i<9; ++i) ResultRow(c,i,381+52.f*i,52);
+    if (!Spr(c,set::Result,"SCOREBORD_TOTAL_01",685,848))
+        c.dl->AddRectFilled(c.P(685,849),c.P(1757,925),IM_COL32(255,222,132,235));
+    ResultText(c,fr ? "Classement" : "Ranking",864,407,255,36);
+    ResultText(c,fr ? "Évaluation" : "Grade",864,459,255,32);
+    if (!Spr(c,set::Result,"TXT_AHV01",753,488,.8f))
+        ResultText(c,fr ? "Terminé" : "Completion",864,511,255,31);
+    for (int j=0; j<6; ++j) {
+        float cy = 563+52.f*j;
+        if (!Spr(c,set::Result,Judgments[j],753,cy-16))
+            ResultText(c,JudgmentText[j],838,cy,176,32);
+    }
+    if (!Spr(c,set::Result,"VALU_SCORE",750,873))
+        ResultText(c,"SCORE",852,889,220,43);
+
+    for (size_t i=0; i<s.results.size(); ++i) {
+        const auto& r = s.results[i];
+        float x = s.results.size()==1 ? 1365.f : 1165.f+350*i;
+        const auto name = "#" + std::to_string(r.place) + "  " + r.name;
+        ResultText(c,name,x,407,332,36,r.id == s.myId ? TealDark : ResultInk);
+        ResultGrade(c,r,x,459,307,45,fr);
+        Completion(c,r.completion,x-(r.completionRecord ? 77 : 0),511,r.completionRecord ? .46f : .52f);
+        if (r.completionRecord) RecordBadge(c,x+88,511,150);
+        const int values[] = {r.cool,r.fine,r.safe,r.sad,r.worst,r.maxCombo};
+        for (int j=0; j<6; ++j) ResultNumber(c,values[j],x,563+52.f*j);
+        ResultNumber(c,r.score,x,887,true);
+        if (r.scoreRecord) RecordBadge(c,x,928,270);
+    }
+}
+
+// Larger rooms keep everyone visible. The final row breaks down the local
+// performance, or first place when spectating.
+void RankedResults(const Ctx& c, const mp::State& s, bool fr)
+{
+    const char* labels[] = {"#",fr ? "Joueur" : "Player","Grade","Score","%","Combo"};
+    const float x[] = {753,911,1150,1360,1536,1683};
+    ResultRow(c,0,381,52);
+    for (int j=0; j<6; ++j) ResultText(c,labels[j],x[j],407,148,30);
+    const auto* detail = &s.results.front();
+    float h = std::min(100.f,448.f/s.results.size()), y = 433;
+    int i = 0;
+    for (const auto& r : s.results) {
+        ResultRow(c,++i,y,h);
+        const bool self = r.id == s.myId;
+        if (self) detail = &r;
+        const float cy = y+h/2;
+        ResultText(c,std::to_string(r.place),x[0],cy,58,33);
+        ResultText(c,r.name,x[1],cy,250,33,self ? TealDark : ResultInk);
+        ResultGrade(c,r,x[2],cy,204,44,fr);
+        ResultText(c,std::to_string(r.score),x[3],cy-(r.scoreRecord ? 10 : 0),178,31);
+        Completion(c,r.completion,x[4],cy-(r.completionRecord ? 10 : 0),.40f);
+        if (r.scoreRecord) RecordBadge(c,x[3],cy+14,138);
+        if (r.completionRecord) RecordBadge(c,x[4],cy+14,138);
+        ResultText(c,std::to_string(r.maxCombo),x[5],cy,106,30);
+        y += h;
+    }
+    ResultRow(c,i+1,y,60);
+    ResultText(c,"#"+std::to_string(detail->place),767,y+30,78,32);
+    const int hits[] = {detail->cool,detail->fine,detail->safe,detail->sad,detail->worst};
+    for (int j=0; j<5; ++j) {
+        float l = 820+182.f*j;
+        if (!ResultSprite(c,Judgments[j],l,y+17,95,26))
+            ResultText(c,JudgmentText[j],l+47,y+30,99,26);
+        ResultText(c,std::to_string(hits[j]),l+135,y+30,76,27);
+    }
+}
+} // namespace
+
 bool DrawRoundResults(const mp::State& s, bool french)
 {
-    Ctx c = BeginScreen("##md_results");
-    Text(c,60,30,french ? "Résultats" : "Results",{Font::Bold,48,White});
-    std::string title = french ? "Classement" : "Ranking";
-    if (s.pick) {
-        title = s.pick->title.empty() ? titles::Describe(s.pick->pv) : s.pick->title;
-        const char* charts[] = {"Easy","Normal","Hard","Extreme","Extra Extreme"};
-        title += "   /   ";
-        title += charts[s.pick->edition ? 4 : std::clamp(s.pick->difficulty,0,3)];
+    Ctx c = BeginScreen("##md_results",true);
+    c.dl->PushClipRect(c.P(0,0),c.P(1920,1080),true);
+    ResultSong(c,s.resultPick ? &*s.resultPick : nullptr,french,s.resultAccuracy);
+    if (s.results.empty()) {
+        ResultText(c,french ? "Aucun résultat" : "No results",1220,540,1000,54,White,true);
+    } else {
+        const auto& first = s.results.front(); // server order includes accuracy mode and tie breaks
+        const char* belt = first.failed ? "MIX_NCBELT_EFF_S" : "MIX_RAINBELT_EFF_S";
+        if (!ResultSprite(c,belt,-48,130,2016,298))
+            c.dl->AddRectFilled(c.P(0,215),c.P(1920,340),Alpha(TealDark,.85f));
+        ResultText(c,"#1  "+first.name,509,272,597,66,White,true);
+        ResultGrade(c,first,1077,271,482,86,french);
+        if (!Spr(c,set::Result,"TXT_AHV01",1427,261,.6f))
+            ResultText(c,french ? "Terminé" : "Completion",1488,278,192,32,White,true);
+        Completion(c,first.completion,1689,274,.6f);
+        if (s.results.size() <= 2) CompareResults(c,s,french);
+        else RankedResults(c,s,french);
     }
-    DrawCard(c,70,152,1780,746,false,title.c_str());
-    const char* labels[] = {"#",french ? "Joueur" : "Player","Score","%","Grade","Cool / Fine / Safe / Sad / Miss","Combo"};
-    const float x[] = {126,205,600,805,1010,1240,1660,1810};
-    for (int j=0;j<7;++j) Text(c,x[j],282,labels[j],{Font::Bold,27,TealDark});
-    float y = 330;
-    for (const auto& r : s.results) {
-        if (y > 810) break;
-        if (r.id == s.myId || r.place == 1)
-            c.dl->AddRectFilled(c.P(104,y-10),c.P(1810,y+48),
-                r.id == s.myId ? IM_COL32(63,223,220,85) : IM_COL32(255,197,58,90));
-        const char* grades[] = {"Not Clear","Cheap","Standard","Great","Excellent","Perfect"};
-        static constexpr const char* badges[] = {"CLEAR_ICON_NOT","CLEAR_ICON_NOT","CLEAR_ICON_NORMAL",
-            "CLEAR_ICON_GREAT","CLEAR_ICON_EXCELLENT","CLEAR_ICON_PERFECT"};
-        bool badge = Spr(c,set::SongSelect,badges[std::clamp(r.grade,0,5)],x[4],y-5,.85f);
-        char percent[32], hits[96];
-        snprintf(percent,sizeof(percent),"%.2f%%",std::floor(r.completion*100+1e-6)/100);
-        snprintf(hits,sizeof(hits),"%d / %d / %d / %d / %d",r.cool,r.fine,r.safe,r.sad,r.worst);
-        const char* grade = r.failed && !r.grade && !r.maxCombo ? "Quit" : unsigned(r.grade)<6 ? grades[r.grade] : "?";
-        std::string cells[] = {std::to_string(r.place),r.name,std::to_string(r.score),percent,grade,hits,std::to_string(r.maxCombo)};
-        for (int j=0;j<7;++j) {
-            c.dl->PushClipRect(c.P(x[j],y-5),c.P(x[j+1]-12,y+46),true);
-            float left = x[j] + (j == 4 && badge ? 46.f : 0.f);
-            Style cell{Font::Bold,30,r.failed && j==4 ? IM_COL32(206,50,80,255) : Ink};
-            while (cell.px > 21 && TextW(cell,cells[j].c_str()) > x[j+1]-left-12) --cell.px;
-            Text(c,left,y,cells[j].c_str(),cell);
-            c.dl->PopClipRect();
-        }
-        y += 66;
-    }
-    Footer(c,french,{{"Esc",french ? "Retour" : "Back"}});
-    bool close = SmallButton(c,1550,26,french ? "Continuer" : "Continue",410);
+    if (!Spr(c,set::Result,"HEADER",0,0))
+        MenuText(c,GetFonts().menuLabel,50,59,french ? "RÉSULTATS" : "RESULTS",50,Align::Left,White);
+    Spr(c,set::Result,"FOOTER",1526,680);
+    c.dl->PopClipRect();
+    bool close = ImGui::IsWindowHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
     ImGui::End();
     return close;
 }

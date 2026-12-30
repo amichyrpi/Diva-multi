@@ -1,5 +1,6 @@
 #include "main_menu.h"
 #include "memory.h"
+#include "session.h"
 #include "launch.h"
 #include "songs.h"
 #include "../ui/game_sprites.h"
@@ -514,6 +515,14 @@ void DrawAction(void* aet, const ActionPlate& plate, ActionPlate& drawn)
 
 void AetHook(void* aet)
 {
+    // These are two independent GameResultTask awards. Observe the actual
+    // animation, including its authored leading space, without changing it.
+    if (g_session.inResult) {
+        if (!g_session.scoreRecord && (Named(aet, " eff_record_scorebord_total") || Named(aet, "eff_record_scorebord_total")))
+            g_session.scoreRecord = true;
+        if (!g_session.completionRecord && Named(aet, "eff_record_acv_02"))
+            g_session.completionRecord = true;
+    }
     if (aet == actionButton.actor && actionButton.Valid()) {
         if (connection != ConnectionPage::None && Active()) {
             if (IsLobby(connection) && lobbyPicture && !lobbyBackdropDrawn) {

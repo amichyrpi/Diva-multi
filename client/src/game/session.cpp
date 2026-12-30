@@ -61,6 +61,7 @@ static void Handle(const GameEvent& e)
         else
             Log("PvGameInit stage=%d pv=%d diff=%d edition=%d", e.stageIndex, e.pvId, e.difficulty, e.edition);
         Log("  modules: %d %d %d %d %d %d", e.modules[0], e.modules[1], e.modules[2], e.modules[3], e.modules[4], e.modules[5]);
+        s.scoreRecord = s.completionRecord = false;
         s.inSong = true;
         s.inResult = false;
         s.pvId = e.pvId;

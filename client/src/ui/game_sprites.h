@@ -16,6 +16,7 @@ namespace set {
 constexpr uint32_t Gameplay = 2975; // pause menu button sheets
 constexpr uint32_t MainMenu = 2976; // spr_nswgam_menu
 constexpr uint32_t Common = 2970;   // spr_nswgam_cmn (dialogs, key icons)
+constexpr uint32_t Result = 2980;
 constexpr uint32_t SongSelect = 2981;
 constexpr uint32_t FontThin = 1907; // spr_fnt_36latin9 (sets are keyed by their spr_db index)
 constexpr uint32_t FontBold = 1913; // spr_fnt_bold36latin9
@@ -47,6 +48,13 @@ const Sprite* Find(uint32_t setId, const char* name);
 // copied once loaded (works for songs the player has, mod songs too). Null until then, or if the song has none.
 // Call every frame it's wanted; the last few stay cached.
 const Sprite* Jacket(int pv);
+struct ResultArt {
+    const Sprite* background = nullptr;
+    const Sprite* jacket = nullptr;
+    const Sprite* logo = nullptr;
+};
+// Also handles quits and spectators, where GameResultTask never loads its set.
+ResultArt RequestResultArt(int pv);
 
 // Draws a sprite into `a`..`b` (any size; tint multiplies). Two-channel sheets switch ImGui to our shader.
 void Draw(ImDrawList* dl, const Sprite& s, ImVec2 a, ImVec2 b, ImU32 tint = IM_COL32_WHITE);

@@ -233,7 +233,7 @@ int main(int argc, char** argv)
         // Second capture: Settings clicked (its menu open).
         io.MousePos = frame < 60 ? ImVec2(ox + 400 * k, 330 * k) : ImVec2(ox + 1580 * k, 780 * k);
         if (mode == "menu" && frame >= 60) io.MousePos = ImVec2(ox + 554*k, 586*k);
-        io.MouseDown[0] = false;
+        io.MouseDown[0] = mode == "results" && ((frame >= 16 && frame <= 18) || frame == 67);
         if (roomMode) {
             // Validate typing, invite, leave, bot, song and the pause-style options.
             io.KeysDown['T'] = frame == 3 || frame == 63;
@@ -372,9 +372,24 @@ int main(int argc, char** argv)
             }
         } else if (mode == "results") {
             auto state = FakeRoom();
-            for (const auto& p : state.players)
-                state.results.push_back({p.id,(int)state.results.size()+1,p.name,710250,4,511,543,32,1,1,0,98.849,false});
-            md::ui::DrawRoundResults(state,true);
+            state.resultPick = state.pick;
+            state.pick = md::mp::Pick{1,1,0,"Next song"};
+            state.results = {
+                {2,1,"Miku Bot",512300,4,511,543,32,1,1,0,98.849,false,false,frame>=42},
+                {1,2,"amichy",361900,3,91,204,57,13,2,12,86.46,false,frame>=44,false}
+            };
+            if (frame >= 60) {
+                state.resultAccuracy = true;
+                for (int i=2; i<8; ++i) {
+                    const char* name = i==7 ? "A very long player name" : state.players[i].name.c_str();
+                    state.results.push_back({i+1,i+1,name,400000-i*1043,2,88,102,40,6,9,12,84.2-i,false,i==4,i==4});
+                }
+                state.results.back() = {8,8,"Disconnected player",0,0,0,0,0,0,0,0,0,true};
+            }
+            if (md::ui::DrawRoundResults(state,frame<60) != (frame==16 || frame==67)) {
+                fprintf(stderr,"unexpected results click at frame %d\n",frame);
+                return 24;
+            }
         } else if (connectMode) {
             // connect: offline, typing a room name, mouse on Join. connect2: connected, hosting on a tunnel.
             md::mp::State st;
@@ -540,7 +555,8 @@ int main(int argc, char** argv)
 
         const bool playerPopup = roomMode && !guest && frame == 87;
         const bool chatScroll = roomMode && (frame == 40 || frame == 41);
-        if (mode != "fade" && frame != 59 && frame != 69 && !playerPopup && !chatScroll)
+        const bool beforeRecords = mode == "results" && frame == 41;
+        if (mode != "fade" && frame != 59 && frame != 69 && !playerPopup && !chatScroll && !beforeRecords)
             continue;
         float clear[4] = { 0, 0, 0, 1 };
         ctx->ClearRenderTargetView(rtv, clear);
@@ -551,6 +567,28 @@ int main(int argc, char** argv)
         ctx->CopyResource(staging, rt);
         D3D11_MAPPED_SUBRESOURCE map;
         ctx->Map(staging, 0, D3D11_MAP_READ, 0, &map);
+        if (mode == "results" && (beforeRecords || frame == 59) && ox >= 0) {
+            // Compare both columns before and after the late record notifications.
+            // Only first place's completion and second place's score should change.
+            static std::vector<unsigned char> baseline[4];
+            for (int i=0; i<4; ++i) {
+                int cx = i%2 ? 1515 : 1165, cy = i<2 ? 511 : 928;
+                std::vector<unsigned char> now;
+                for (int y=int((cy-17)*k); y<int((cy+17)*k); ++y) {
+                    auto* pixels = static_cast<unsigned char*>(map.pData) + y*map.RowPitch;
+                    now.insert(now.end(),pixels+4*int(ox+(cx-163)*k),pixels+4*int(ox+(cx+163)*k));
+                }
+                if (beforeRecords) baseline[i] = std::move(now);
+                else if ((baseline[i] != now) != (i == 0 || i == 3)) {
+                    fprintf(stderr,"unexpected record update in cell %d\n",i);
+                    return 25;
+                }
+            }
+        }
+        if (beforeRecords) {
+            ctx->Unmap(staging, 0);
+            continue;
+        }
         if (roomMode && (frame == 59 || chatScroll) && ox >= 0) {
             const int bottom = nativeRoom ? 908 : 988;
             int lines = 0, red = 0;

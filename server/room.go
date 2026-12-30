@@ -575,6 +575,28 @@ func (r *Room) Handle(c *Client, env Envelope) {
 			}
 		}
 
+	case "record":
+		m, ok := decode[RecordMsg](c, env.Data)
+		if !ok || r.state != StateLobby || m.Round != r.round || me.result == nil || me.result.Failed {
+			return
+		}
+		for i, entry := range r.lastResults {
+			if entry.ID != c.id {
+				continue
+			}
+			m.ID = c.id
+			m.Score = entry.ScoreRecord || m.Score
+			m.Completion = entry.CompletionRecord || m.Completion
+			if m.Score == entry.ScoreRecord && m.Completion == entry.CompletionRecord {
+				return
+			}
+			// A spectator snapshot may still be encoding the previous slice.
+			r.lastResults = append([]FinalResult(nil), r.lastResults...)
+			r.lastResults[i].ScoreRecord, r.lastResults[i].CompletionRecord = m.Score, m.Completion
+			r.broadcast(encode("record", m))
+			return
+		}
+
 	case "finish":
 		m, ok := decode[FinishMsg](c, env.Data)
 		if !ok {
@@ -752,7 +774,7 @@ func (r *Room) checkRoundOver() {
 	if r.pick != nil {
 		r.hub.plays.Add(RoundRecord{Time: time.Now(), Room: r.name, Mode: r.mode, Pick: *r.pick, Results: append([]FinalResult(nil), results...)})
 	}
-	r.broadcast(encode("results", ResultsMsg{Players: results}))
+	r.broadcast(encode("results", ResultsMsg{Round: r.round, Players: results}))
 	r.broadcastState()
 }
 

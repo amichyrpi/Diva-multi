@@ -226,12 +226,9 @@ static void Evict()
 }
 
 #ifndef MD_SPRITE_PACK
-// Set id and map index of a song's select set; false if the song has none.
-static bool Lookup(int pv, uint32_t& id, uint32_t& index)
+static bool Lookup(const char* name, uint32_t& id, uint32_t& index)
 {
-    char name[48];
-    int n = snprintf(name, sizeof(name), "SPR_SEL_PV%03d", pv);
-    Range r{ name, name + n };
+    Range r{ name, name + strlen(name) };
     const uint32_t* found = ((SetIdByNameFn)SetIdByName)(nullptr, &r);
     if (!found || !SafeRead((uintptr_t)found, id) || id == 0xFFFFFFFF)
         return false;
@@ -363,7 +360,9 @@ const Sprite* Jacket(int pv)
     }
 #ifndef MD_SPRITE_PACK
     if (!j.requested && !j.failed && jk::CodeLooksRight()) {
-        if (!jk::Lookup(pv, j.setId, j.index)) {
+        char setName[48];
+        snprintf(setName, sizeof(setName), "SPR_SEL_PV%03d", pv);
+        if (!jk::Lookup(setName, j.setId, j.index)) {
             j.failed = true; // no select set for this song (or not installed)
             Log("jackets: pv %d has no select set (SPR_SEL_PV%03d not in the sprite database)", pv, pv);
         } else if (jk::SetReadyNow(j.index) && CopySet(j.index, j.cache)) {
@@ -380,9 +379,63 @@ const Sprite* Jacket(int pv)
     return nullptr;
 }
 
+#ifndef MD_SPRITE_PACK
+// Keep one reference while loading. Tick finishes the request even if
+// the user closes the board immediately, then releases our game handle.
+static uint32_t resultId;
+static int resultWait;
+static void UpdateResultSet(bool request)
+{
+    auto& cache = s_sets[set::Result];
+    if (cache.done || !jk::CodeLooksRight()) return;
+    if (resultWait == 0) {
+        if (!request) return;
+        if (jk::SetReadyNow(set::Result) && CopySet(set::Result, cache)) return;
+        uint32_t index = 0;
+        if (!jk::Lookup("SPR_NSWGAM_RESULT", resultId, index) || index != set::Result) return;
+        jk::Range none{};
+        ((jk::IdFn)jk::Request)(resultId, &none);
+        resultWait = jk::MaxWaitFrames;
+    }
+    ((jk::Id1Fn)jk::Wait)(resultId);
+    if ((jk::SetReadyNow(set::Result) && CopySet(set::Result, cache)) || --resultWait == 0) {
+        ((jk::Id1Fn)jk::Free)(resultId);
+        resultWait = 0;
+    }
+}
+#endif
+
+ResultArt RequestResultArt(int pv)
+{
+#ifndef MD_SPRITE_PACK
+    if (!resultWait) UpdateResultSet(true);
+#endif
+    ResultArt art;
+    if (pv < 0) return art;
+    art.jacket = Jacket(pv);
+    auto song = jk::s_jackets.find(pv);
+    if (song == jk::s_jackets.end() || !song->second.cache.done) return art;
+    const auto& cache = song->second.cache;
+    auto find = [&](const char* prefix) -> const Sprite* {
+        char name[48];
+        snprintf(name, sizeof(name), "%s%03d", prefix, pv);
+        auto it = cache.sprites.find(name);
+        if (it != cache.sprites.end()) return &it->second;
+        for (const auto& [key, sprite] : cache.sprites)
+            if (key.rfind(prefix,0) == 0 && key.find("_EX") == std::string::npos) return &sprite;
+        return nullptr;
+    };
+    art.background = find("SONG_BG");
+    art.logo = find("SONG_LOGO");
+    return art;
+}
+
 void Tick()
 {
     jk::TickJackets();
+#ifndef MD_SPRITE_PACK
+    if (resultWait) UpdateResultSet(false);
+#endif
     static DWORD lastTry = 0;
     if (GetTickCount() - lastTry < 500)
         return;
