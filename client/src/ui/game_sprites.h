@@ -1,4 +1,5 @@
 #pragma once
+#include <cfloat>
 #include <cstdint>
 #include <d3d11.h>
 #include <imgui.h>
@@ -64,7 +65,9 @@ constexpr float TitleSpacingOfSize = 0.105f;
 // False until the font sheet has been seen loaded and its width table read (draw a fallback until then).
 bool TextReady(Font f);
 // Width of `text` (UTF-8) at `px` pixels tall, with `spacing` extra pixels after each letter.
-float TextWidth(Font f, const char* text, float px, float spacing = 0);
+// With a width limit, remaining points to the first UTF-8 character that did not fit.
+float TextWidth(Font f, const char* text, float px, float spacing = 0,
+    float maxWidth = FLT_MAX, const char** remaining = nullptr);
 // Draws `text` with its top-left at `pos`. Letters the font lacks are skipped (a space-wide gap).
 void DrawText(ImDrawList* dl, Font f, ImVec2 pos, const char* text, float px, ImU32 col, float spacing = 0);
 

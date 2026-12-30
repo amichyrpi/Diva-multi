@@ -310,6 +310,10 @@ int main(int argc, char** argv)
             io.MouseDown[0] = frame == 56;
         }
         io.MouseWheel = roomMode && frame == 20 ? -1.0f : 0.0f; // one notch down: the list scrolls a row
+        if (roomMode && (frame == 40 || frame == 41)) {
+            io.MousePos = ImVec2(ox+500*k,850*k);
+            io.MouseWheel = frame == 40 ? 1.f : -1.f;
+        }
         ImGui_ImplDX11_NewFrame();
         ImGui::NewFrame();
         ImGui::GetBackgroundDrawList()->AddImage((ImTextureID)bgTex.srv, ImVec2(0, 0), io.DisplaySize);
@@ -440,8 +444,15 @@ int main(int argc, char** argv)
             using C = md::menu::ConnectionActions;
             auto state = FakeRoom();
             state.players.push_back({8,"Player Eight"});
+            if (frame == 40 || frame == 41) {
+                state.chat.front() = {"", "Older message", md::mp::ChatLine::Error};
+            } else if (frame == 59) {
+                // Reproduce the clipped host message and exercise a word without spaces.
+                state.chat = {{"Miku Bot", guest ? std::string(180,'W') :
+                    "I'm the host! I don't know any song yet: host one round with me first, then give me host again."}};
+            }
             if (guest) state.myId = 4;
-            state.roomName = "Salon de amichy";
+            state.roomName = guest ? "amichy's room" : "Salon de amichy";
             md::ui::RoomView view;
             view.mainMenu = native;
             view.layout = {native,1,false};
@@ -528,7 +539,8 @@ int main(int argc, char** argv)
         ImGui::Render();
 
         const bool playerPopup = roomMode && !guest && frame == 87;
-        if (mode != "fade" && frame != 59 && frame != 69 && !playerPopup)
+        const bool chatScroll = roomMode && (frame == 40 || frame == 41);
+        if (mode != "fade" && frame != 59 && frame != 69 && !playerPopup && !chatScroll)
             continue;
         float clear[4] = { 0, 0, 0, 1 };
         ctx->ClearRenderTargetView(rtv, clear);
@@ -539,6 +551,30 @@ int main(int argc, char** argv)
         ctx->CopyResource(staging, rt);
         D3D11_MAPPED_SUBRESOURCE map;
         ctx->Map(staging, 0, D3D11_MAP_READ, 0, &map);
+        if (roomMode && (frame == 59 || chatScroll) && ox >= 0) {
+            const int bottom = nativeRoom ? 908 : 988;
+            int lines = 0, red = 0;
+            for (int i = 0; i < 4; ++i) {
+                int top = bottom-75-i*31, ink = 0;
+                for (int y = int((top+2)*k); y < int((top+27)*k); ++y) {
+                    auto* pixels = static_cast<unsigned char*>(map.pData) + y*map.RowPitch;
+                    for (int x = int(ox+64*k); x < int(ox+420*k); ++x) {
+                        auto* p = pixels + 4*x;
+                        if (p[0] > 210 && p[1] > 210 && p[2] > 210) ++ink;
+                        if (p[0] > 210 && p[0] > p[1]+65) ++red;
+                    }
+                }
+                if (ink > 15*k*k) ++lines;
+            }
+            if (chatScroll ? (red > 15*k*k) != (frame == 40) : lines < (guest ? 4 : 2)) {
+                fprintf(stderr,"chat wrapping or scroll failed at frame %d: %d lines, %d red pixels\n",frame,lines,red);
+                return 23;
+            }
+        }
+        if (chatScroll) {
+            ctx->Unmap(staging, 0);
+            continue;
+        }
         if (mode == "fade") {
             static uint64_t previous;
             uint64_t contrast = 0;

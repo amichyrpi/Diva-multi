@@ -648,17 +648,20 @@ static float Advance(const std::vector<Glyph>& g, const Glyph* gl)
     return gl ? gl->width : font::Glyph / 2.0f;
 }
 
-float TextWidth(Font f, const char* text, float px, float spacing)
+float TextWidth(Font f, const char* text, float px, float spacing, float maxWidth, const char** remaining)
 {
     const std::vector<Glyph>* g = Glyphs(f);
-    if (!g)
-        return 0;
+    const char* p = text;
     float scale = px / font::Glyph, x = 0;
-    for (const char* p = text; *p;) {
+    while (g && *p) {
         unsigned c = 0;
-        p += ImTextCharFromUtf8(&c, p, nullptr);
-        x += Advance(*g, GlyphOf(*g, c)) * scale + spacing;
+        int bytes = ImTextCharFromUtf8(&c, p, nullptr);
+        float width = Advance(*g, GlyphOf(*g, c)) * scale;
+        if (x + width > maxWidth) break;
+        x += width + spacing;
+        p += bytes;
     }
+    if (remaining) *remaining = p;
     return x > 0 ? x - spacing : 0;
 }
 

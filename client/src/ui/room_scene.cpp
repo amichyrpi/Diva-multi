@@ -106,12 +106,12 @@ ImFont* FallbackFont()
     return f.sceneButton ? f.sceneButton : f.regular ? f.regular : ImGui::GetFont();
 }
 
-float TextW(const Style& st, const char* text)
+float TextW(const Style& st, const char* text, float maxWidth = FLT_MAX, const char** remaining = nullptr)
 {
     float sp = st.spacing < 0 ? st.px * sprites::TitleSpacingOfSize : st.spacing;
     if (sprites::TextReady(st.font))
-        return sprites::TextWidth(st.font, text, st.px, sp) + st.weight;
-    return FallbackFont()->CalcTextSizeA(st.px, FLT_MAX, 0, text).x;
+        return sprites::TextWidth(st.font, text, st.px, sp, maxWidth - st.weight, remaining) + st.weight;
+    return FallbackFont()->CalcTextSizeA(st.px, maxWidth, 0, text, nullptr, remaining).x;
 }
 
 void Text(const Ctx& c, float x, float y, const char* text, const Style& st, float alpha = 1)
@@ -1456,6 +1456,30 @@ static void LobbyPlayers(const Ctx& c, const mp::State& s, RoomView& view, int& 
     }
 }
 
+// Measure with the same font and spacing as Text. Prefer a space, but
+// split a long token at a complete UTF-8 character when it fills a row.
+static std::vector<std::string> ChatRows(const mp::ChatLine& message, const Style& st, float width)
+{
+    std::string text = message.kind == mp::ChatLine::System ? "* " : message.name + ":  ";
+    const size_t prefix = text.size();
+    text += message.text;
+    std::vector<std::string> rows;
+    for (size_t start = 0; start < text.size();) {
+        const char* remaining = nullptr;
+        TextW(st,text.c_str()+start,width,&remaining);
+        size_t end = remaining - text.c_str();
+        if (end < text.size()) {
+            size_t space = text.rfind(' ',end);
+            if (space != std::string::npos && space > start && space >= prefix)
+                end = space;
+        }
+        if (end == start) break; // No glyph fits in the available width.
+        rows.push_back(text.substr(start,end-start));
+        start = text.find_first_not_of(' ',end);
+    }
+    return rows;
+}
+
 static void LobbyChat(const Ctx& c, const mp::State& s, RoomView& view, RoomAction& action)
 {
     auto* dl = c.dl;
@@ -1466,15 +1490,30 @@ static void LobbyChat(const Ctx& c, const mp::State& s, RoomView& view, RoomActi
     st.px = 28;
     st.spacing = 1;
     st.color = White;
-    float ly = bottom - 16 - 28 - 34;
-    int shown = 0;
-    dl->PushClipRect(c.P(40, bottom - 176), c.P(1080, bottom), true);
-    for (auto it = s.chat.rbegin(); it != s.chat.rend() && shown < 4; ++it, ++shown) {
-        std::string line = it->kind == mp::ChatLine::System ? "* " + it->text : it->name + ":  " + it->text;
-        st.color = it->kind == mp::ChatLine::System ? IM_COL32(170, 210, 230, 255)
+    // Count visible rows, since a single message may occupy several.
+    // The input keeps its own line below the four history rows.
+    constexpr int visible = 4;
+    constexpr float left = 64, right = 1056;
+    static int scroll = 0;
+    if (ImGui::IsWindowAppearing()) scroll = 0;
+    if (!view.options && ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(c.P(40,bottom-176),c.P(1080,bottom)))
+        scroll = std::max(0,scroll + (int)std::round(ImGui::GetIO().MouseWheel));
+
+    struct Row { std::string text; ImU32 color; };
+    std::vector<Row> history;
+    for (auto it = s.chat.rbegin(); it != s.chat.rend() && (int)history.size() < scroll+visible; ++it) {
+        ImU32 color = it->kind == mp::ChatLine::System ? IM_COL32(170, 210, 230, 255)
             : it->kind == mp::ChatLine::Error ? IM_COL32(255, 150, 150, 255) : White;
-        Text(c, 64, ly, line.c_str(), st);
-        ly -= 34;
+        auto rows = ChatRows(*it,st,right-left);
+        for (auto row = rows.rbegin(); row != rows.rend(); ++row)
+            history.push_back({std::move(*row),color});
+    }
+    scroll = std::min(scroll,std::max(0,(int)history.size()-visible));
+    dl->PushClipRect(c.P(left,bottom-176),c.P(right,bottom-46),true);
+    for (int i = 0; i < visible && i+scroll < (int)history.size(); ++i) {
+        const Row& row = history[i+scroll];
+        st.color = row.color;
+        Text(c,left,bottom-75-i*31,row.text.c_str(),st);
     }
     dl->PopClipRect();
     // T starts typing; Enter again sends (an empty line just stops typing).
@@ -1516,6 +1555,7 @@ static void LobbyChat(const Ctx& c, const mp::State& s, RoomView& view, RoomActi
     if (sent) {
         if (!s_chat.empty()) {
             action = { RoomAction::Chat, -1, s_chat };
+            scroll = 0;
             s_keepTyping = true;
         }
         s_chat.clear();
@@ -1541,7 +1581,7 @@ RoomAction DrawRoomScene(const mp::State& s, RoomView& view)
     Style st;
     st.px = 44;
     st.color = White;
-    std::string room = (fr ? "Salon  " : "Room  ") + s.roomName;
+    const char* room = s.roomName.empty() ? (fr ? "Salon" : "Room") : s.roomName.c_str();
     char count[40];
     snprintf(count,sizeof(count),fr ? "Joueurs  %d / 8" : "Players  %d / 8",(int)s.players.size());
     Style counter;
@@ -1549,9 +1589,9 @@ RoomAction DrawRoomScene(const mp::State& s, RoomView& view)
     counter.px = 34;
     counter.color = White;
     float countX = (view.inviteUrl.empty() ? 1477 : 1050) - 40 - TextW(counter,count);
-    while (st.px > 28 && TextW(st,room.c_str()) > countX-96) --st.px;
+    while (st.px > 28 && TextW(st,room) > countX-96) --st.px;
     c.dl->PushClipRect(c.P(42,8),c.P(countX-24,104),true);
-    Text(c,60,52-st.px/2,room.c_str(),st);
+    Text(c,60,52-st.px/2,room,st);
     c.dl->PopClipRect();
     Text(c,countX,36,count,counter);
     if (!view.inviteUrl.empty()) {
