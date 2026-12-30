@@ -1,5 +1,6 @@
 #include "leaderboard.h"
 #include "avatars.h"
+#include "game_sprites.h"
 #include "overlay.h"
 #include "../core/config.h"
 
@@ -33,7 +34,6 @@ namespace {
 // Per-player animation state, keyed by player id.
 struct Row {
     float y = -1;          // current slot position (in rows), animates toward the rank
-    double shownScore = 0; // rolling number
     int lastRank = -1;
     int lastCombo = 0;
     float overtake = 0;    // 1 -> 0 glow after moving up
@@ -43,7 +43,6 @@ struct Row {
 std::unordered_map<int, Row> g_rows;
 
 constexpr float SlideSpeed = 10.0f; // higher = snappier position swaps
-constexpr float ScoreSpeed = 12.0f; // how fast rolling scores catch up
 constexpr float FlashFade = 1.8f;   // flash lifetime ~0.55 s
 constexpr int ComboBreakMin = 20;   // combos below this breaking aren't dramatic
 
@@ -101,7 +100,7 @@ ImVec2 Measure(ImFont* font, float size, const char* text) { return font->CalcTe
 
 void ResetLeaderboard() { g_rows.clear(); }
 
-void DrawLeaderboard(const mp::State& s)
+void DrawLeaderboard(const mp::State& s, bool technicalZone)
 {
     const Fonts& fonts = GetFonts();
     const ImGuiViewport* vp = ImGui::GetMainViewport();
@@ -118,10 +117,12 @@ void DrawLeaderboard(const mp::State& s)
     const bool showGaps = GetConfig().showGaps;
 
     bool haveMe = false; // our own card is on the board (not after we quit): the others can show a difference to it
+    int myScore = 0;
     double myCompletion = 0;
     for (const mp::LiveScore& p : s.scores)
         if (p.id == s.myId) {
             haveMe = true;
+            myScore = p.score;
             myCompletion = p.completion;
         }
     const bool byAccuracy = s.mode == "accuracy"; // the room ranks by completion %: it is the big number on the cards
@@ -142,15 +143,13 @@ void DrawLeaderboard(const mp::State& s)
         r.lastCombo = p.combo;
 
         r.y += ((float)rank - r.y) * Approach(SlideSpeed, dt);
-        r.shownScore += ((double)p.score - r.shownScore) * Approach(ScoreSpeed, dt);
-        if (std::fabs(p.score - r.shownScore) < 1.0)
-            r.shownScore = p.score;
         r.overtake = r.overtake > 0 ? r.overtake - dt * FlashFade : 0;
         r.comboBreak = r.comboBreak > 0 ? r.comboBreak - dt * FlashFade : 0;
     }
 
-    // Cards hug the left screen edge, like osu!.
-    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x, vp->Pos.y + vp->Size.y * TopOfScreen), ImGuiCond_Always);
+    // Leave the native Technical Zone counter unobstructed while it is visible.
+    const float top = technicalZone ? 275.f / 1080.f : TopOfScreen;
+    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x, vp->Pos.y + vp->Size.y * top), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(width * OwnWidthFactor + 2, count * (cardH + gap) + cardH * 0.6f), ImGuiCond_Always);
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings
         | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoBackground;
@@ -178,7 +177,7 @@ void DrawLeaderboard(const mp::State& s)
         ImVec2 avB(a.x + cardH, b.y);
 
         // Card body: translucent navy, rounded on the right; the avatar sits square on the left.
-        ImVec4 navy = me ? ImVec4(0.13f, 0.23f, 0.35f, 0.90f * dim) : ImVec4(0.06f, 0.09f, 0.16f, 0.66f * dim);
+        ImVec4 navy = me ? ImVec4(0.13f, 0.23f, 0.35f, 0.90f * dim) : ImVec4(0.06f, 0.09f, 0.16f, 0.83f * dim);
         dl->AddRectFilled(a, b, ImGui::GetColorU32(navy), rounding, ImDrawFlags_RoundCornersRight);
         if (me) // a teal outline: our own card stands out from the others
             dl->AddRect(a, b, Col(Teal, 0.85f * dim), rounding, ImDrawFlags_RoundCornersRight, 2.0f);
@@ -202,21 +201,33 @@ void DrawLeaderboard(const mp::State& s)
         const float right = b.x - pad;
         const float alpha = (me ? 1.0f : 0.88f) * dim;
 
-        // Faint rank number behind the second line's right end.
-        snprintf(buf, sizeof(buf), "%d", rank + 1);
-        ImVec2 rankSz = Measure(fonts.cardName, nameSize * 1.15f, buf);
-        Text(dl, fonts.cardName, nameSize * 1.15f, ImVec2(right - rankSz.x, a.y + cardH * 0.30f), Col(White, 0.10f), buf);
+        // A separate place marker on the avatar keeps the digit clear of
+        // the name, percentage and combo even during position swaps.
+        const float badge = std::round(cardH * .45f);
+        const ImVec2 corner(avB.x - badge, avB.y - badge);
+        dl->AddRectFilled(corner, avB, IM_COL32(10,31,53,240), badge*.22f, ImDrawFlags_RoundCornersTopLeft);
+        snprintf(buf, sizeof(buf), "RANK_NUM40X48_%02d", rank + 1);
+        if (const auto* digit = sprites::Find(sprites::set::SongSelect, buf)) {
+            const float h = badge * .9f, w = h * digit->size.x / digit->size.y;
+            const ImVec2 pos(corner.x+(badge-w)/2, corner.y+(badge-h)/2);
+            sprites::Draw(dl,*digit,pos,{pos.x+w,pos.y+h},Col(White,dim));
+        } else {
+            snprintf(buf,sizeof(buf),"%d",rank+1);
+            const auto sz = Measure(fonts.cardName, nameSize, buf);
+            Text(dl,fonts.cardName,nameSize,{corner.x+(badge-sz.x)/2,corner.y+(badge-sz.y)/2},
+                Col(rank == 0 ? Gold : White,dim),buf);
+        }
 
         // First line: the name, and at the right the accuracy (the game's completion percentage), or in accuracy mode
         // the score, dimmer, since the percentage is what the card ranks by.
         if (byAccuracy)
-            FormatThousands(buf, sizeof(buf), std::llround(r.shownScore));
+            FormatThousands(buf, sizeof(buf), p.score);
         else
             snprintf(buf, sizeof(buf), "%.2f%%", std::floor(p.completion * 100.0 + 1e-6) / 100.0);
         ImVec2 pctSz = Measure(fonts.cardSmall, smallSize, buf);
         const float nameY = a.y + cardH * 0.08f;
         Text(dl, fonts.cardSmall, smallSize, ImVec2(right - pctSz.x, nameY + (nameSize - smallSize) * 0.7f),
-            Col(White, (byAccuracy ? 0.60f : 0.72f) * alpha), buf);
+            Col(White, 0.94f * alpha), buf);
         ImVec4 clip(textX, a.y, right - pctSz.x - pad * 0.4f, b.y);
         Text(dl, fonts.cardName, nameSize, ImVec2(textX, nameY), Col(White, alpha), p.name.c_str(), &clip);
 
@@ -244,7 +255,7 @@ void DrawLeaderboard(const mp::State& s)
                 snprintf(buf, sizeof(buf), "%.2f%%", pct);
             }
         } else if (asGap) {
-            const long long diff = std::llround(r.shownScore) - std::llround(g_rows[s.myId].shownScore);
+            const long long diff = (long long)p.score - myScore;
             buf[0] = diff > 0 ? '+' : diff < 0 ? '-' : ' ';
             FormatThousands(buf + 1, sizeof(buf) - 1, diff < 0 ? -diff : diff);
             if (diff == 0)
@@ -252,7 +263,7 @@ void DrawLeaderboard(const mp::State& s)
             scoreColor = diff > 0 ? Red : Teal;
             scoreAlpha = 0.95f;
         } else {
-            FormatThousands(buf, sizeof(buf), std::llround(r.shownScore));
+            FormatThousands(buf, sizeof(buf), p.score);
         }
         Text(dl, fonts.cardSmall, smallSize, ImVec2(textX, lineY), Col(scoreColor, scoreAlpha * alpha), buf);
 

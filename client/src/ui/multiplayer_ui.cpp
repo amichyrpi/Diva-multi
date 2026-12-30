@@ -1340,7 +1340,7 @@ void DrawRoundOverlays()
     if (!s.inRound)
         ResetLeaderboard();
     else if (GetConfig().showLeaderboard && (g_session.inSong || s.finishedSelf || sync::IsHolding()) && !s.showResults && !s.scores.empty())
-        DrawLeaderboard(s); // also after we failed or quit: the others are still playing
+        DrawLeaderboard(s, g_session.inSong && GetTickCount64() < g_session.technicalZoneUntil);
     if (s.showResults && !g_session.inSong) {
         if (s_classic) DrawResults(s);
         else {

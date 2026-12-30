@@ -140,6 +140,20 @@ shared by the whole game; this call returns to `0x14065BF8C`) and opens the menu
 query true. The pause guard Detours `0x1402AB260` and answers false only for that return address; paused =
 `dword [0x14CC0CB00] != 0`. `*pv_game_ptr` is not the object `pv_game::ctrl` runs on (its `+1` reads 1 in play).
 
+## Stage setup after a multiplayer draw (v1.03)
+
+`launch::StartSelected` takes a snapshot of the active song selector at `[0x14CC5EF18]` (vtable
+`0x140CC8440`), sets the winning PV and local chart on the copy, loads that PV's outfit choices,
+then runs the native start builder described below. This lets the game prepare the stage and local
+result data even when the highlighted song differs from the draw. Setting only the chart IDs on a
+blank stage left the clear threshold at zero and the VP screen showing rank 0 with a full gauge.
+
+Solo and multiplayer Hard both produced 6000 at stage entry `+0x4C` (60.00% clear), 30 at `+0x50`
+(safety seconds) and 30 at `+0x54` (life border). These values come from the game for each chart.
+Keep the native item and visibility arrays intact for unchanged modules. When replacing a performer
+with the host's module, its five default item IDs are -1 and its five visibility bytes are 1.
+Zeroing the visibility array hides parts of the performers, including hair.
+
 ## Outfits (per-player modules)
 
 Song select does not leave the modules for later: confirming a song builds a launch-settings record and writes

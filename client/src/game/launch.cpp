@@ -1,9 +1,11 @@
 #include "launch.h"
 #include "memory.h"
 #include "sigs.h"
+#include "songs.h"
 #include "../core/log.h"
 
 #include <cstring>
+#include <memory>
 #include <mutex>
 
 namespace md::launch {
@@ -167,23 +169,59 @@ bool StartNow(const Block& block, bool ownOutfits)
     return true;
 }
 
+// v1.03 PVsel::ctrl calls this after accepting Start Settings. It looks up
+// the chart, prepares its local result context and builds the stage entry,
+// including the clear border, safety period and life gauge settings.
+namespace selection {
+constexpr uintptr_t Current = 0x14CC5EF18;
+constexpr uintptr_t Vtable = 0x140CC8440;
+constexpr uintptr_t Build = 0x1406F2AE0;
+constexpr uint8_t Entry[] = {0x48,0x89,0x5C,0x24,0x20,0x55,0x56,0x57,0x41,0x54,0x41,0x55};
+constexpr uint8_t BuildStage[] = {0x48,0x8D,0x54,0x24,0x70,0x48,0x8B,0xCE,0x45,0x33,0xC0,0xE8,0x0A,0x87,0xD1,0xFF};
+constexpr size_t Pv = 0x262A4, Difficulty = 0x262C8, Edition = 0x262CC;
+constexpr size_t SelectorSize = 0x27539; // through the last field read by Build
+} // namespace selection
+
 bool StartSelected(int pv, int difficulty, int edition, const int32_t* hostModules)
 {
-    int32_t index, modules[6];
-    Block b{};
-    if (!InSongSelect() || !SafeRead(addr::StageData + stage::IndexOffset, index)
-        || !SafeCopy(b.bytes, (const void*)(StageEntryAddress(index) + BlockBegin), sizeof(b.bytes))
-        || (!hostModules && !OwnModules(pv, modules)))
+    using namespace selection;
+    int32_t index;
+    uintptr_t selector, vtable;
+    if (!InSongSelect() || pv < 0 || unsigned(difficulty) > 3 || unsigned(edition) > 1 || (edition && difficulty != 3)
+        || !SafeRead(addr::StageData + stage::IndexOffset, index) || unsigned(index) >= stage::EntryCount
+        || !SafeRead(Current, selector) || !selector || !SafeRead(selector, vtable) || vtable != Vtable
+        || !CodeIs(Build, Entry) || !CodeIs(Build + 0x406, BuildStage)
+        || !CodeIs(outfit::LoadChoices, outfit::LoadChoicesBytes) || !songs::Has(pv, difficulty, edition))
         return false;
-    if (hostModules) memcpy(modules,hostModules,sizeof(modules));
-    b.SetInt(stage::PvId, pv);
-    b.SetInt(stage::Difficulty, difficulty);
-    b.SetInt(stage::Edition, edition);
-    // Both performer arrays must describe the drawn song. Discard item masks
-    // left by a different cast (see the stage layout in docs/re-notes.md).
-    for (size_t offset : {stage::Modules, stage::Modules + sizeof(modules)})
-        memcpy(b.bytes + (offset - BlockBegin), modules, sizeof(modules));
-    memset(b.bytes + (0x120 - BlockBegin), 0, 6 * 5);
+
+    // Use a private snapshot of the browser so a different winner doesn't
+    // change the player's highlighted song, cursor or difficulty on return.
+    auto snapshot = std::make_unique<uint8_t[]>(SelectorSize);
+    if (!SafeCopy(snapshot.get(), (const void*)selector, SelectorSize)) return false;
+    memcpy(snapshot.get() + Pv, &pv, sizeof(pv));
+    memcpy(snapshot.get() + selection::Difficulty, &difficulty, sizeof(difficulty));
+    memcpy(snapshot.get() + Edition, &edition, sizeof(edition));
+    ((outfit::LoadChoicesFn)outfit::LoadChoices)((void*)outfit::SelectionRecord, pv, nullptr);
+    ((void(__fastcall*)(void*))Build)(snapshot.get());
+
+    Block b{};
+    if (!SafeCopy(b.bytes, (const void*)(StageEntryAddress(index) + BlockBegin), sizeof(b.bytes))
+        || b.PvId() != pv || b.Difficulty() != difficulty || b.Edition() != edition)
+        return false;
+    Log("mp: native stage pv=%d chart=%d/%d clear=%d safety=%d life=%d",
+        pv, difficulty, edition, b.Int(stage::Clear), b.Int(stage::Safety), b.Int(stage::LifeBorder));
+    if (hostModules) {
+        for (int slot = 0; slot < 6; ++slot) {
+            if (hostModules[slot] == b.Module(slot)) continue;
+            // Keep the native visibility flags for unchanged performers.
+            // A replacement wears its module defaults, including its hair.
+            for (size_t base : {stage::Modules, stage::Modules + 6*sizeof(int32_t)})
+                b.SetInt(base + slot*sizeof(int32_t), hostModules[slot]);
+            for (int i = 0; i < 5; ++i)
+                b.SetInt(stage::Items + (slot*5+i)*sizeof(int32_t), -1);
+            memset(b.bytes + (stage::Visible - BlockBegin) + slot*5, 1, 5);
+        }
+    }
     return StartNow(b);
 }
 

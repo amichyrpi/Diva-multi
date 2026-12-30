@@ -4,8 +4,8 @@
 namespace md::ui {
 
 // Live leaderboard at the left edge during a round, styled after osu!'s: avatar + card per
-// player, rows slide when ranks swap, scores roll, overtakes glow and combo breaks flash red.
-void DrawLeaderboard(const mp::State& s);
+// player, rows slide when ranks swap, scores match the ranked update, overtakes glow and combo breaks flash red.
+void DrawLeaderboard(const mp::State& s, bool technicalZone = false);
 
 // Forget animation state (call when a round starts).
 void ResetLeaderboard();

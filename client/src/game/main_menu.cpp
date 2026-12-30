@@ -515,6 +515,12 @@ void DrawAction(void* aet, const ActionPlate& plate, ActionPlate& drawn)
 
 void AetHook(void* aet)
 {
+    // The Technical Zone panel uses the same left margin as the standings.
+    // The actor stays allocated on the final, invisible frame after its exit.
+    if (g_session.inSong && Named(aet, "bonus_zone") && !(field<unsigned>(aet, 0x28) & 8)
+        && field<float>(aet, 0x8C) < 375.f)
+        g_session.technicalZoneUntil = GetTickCount64() + 100;
+
     // These are two independent GameResultTask awards. Observe the actual
     // animation, including its authored leading space, without changing it.
     if (g_session.inResult) {

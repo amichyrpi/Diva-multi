@@ -36,7 +36,12 @@ constexpr int    EntryCount    = 4;
 constexpr size_t PvId          = 0x2C;  // int32
 constexpr size_t Difficulty    = 0x34;  // int32, see md::Difficulty
 constexpr size_t Edition       = 0x38;  // int32, 0 = normal, 1 = extra (EX chart)
+constexpr size_t Clear         = 0x4C;  // int32 clear threshold in hundredths of a percent
+constexpr size_t Safety        = 0x50;  // int32 life gauge safety time
+constexpr size_t LifeBorder    = 0x54;  // int32 life gauge border
 constexpr size_t Modules       = 0x78;  // int32[6], module id per performer slot
+constexpr size_t Items         = 0xA8;  // int32[6][5], -1 uses the module default
+constexpr size_t Visible       = 0x120; // byte[6][5], 1 shows the part
 // After the launch block, the round's result (ReDIVA struc_662, written before the result screen opens).
 constexpr size_t Grade         = 0x140; // int32, see md::FinalGrade
 constexpr size_t ResultCounts  = 0x170; // int32[5] cool, fine, safe, sad, worst as the result screen shows them

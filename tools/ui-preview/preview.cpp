@@ -1,7 +1,7 @@
 // Renders the in-game leaderboard offscreen (D3D11 WARP) over a game screenshot and saves PNGs,
 // so the overlay's look can be checked without launching the game.
 //
-//   ui-preview.exe <background.png> <avatars dir> <out dir> [vote|draw|room|room-guest|native-room|native-guest|test|menu|modes|fade|footer|lan|results|address|native-connect|native-host|native-address] [sprite pack dir]
+//   ui-preview.exe <background.png> <avatars dir> <out dir> [leaderboard|technical|vote|draw|room|room-guest|native-room|native-guest|test|menu|modes|fade|footer|lan|results|address|native-connect|native-host|native-address] [sprite pack dir]
 //
 // The sprite pack (the game's decoded UI sheets + font tables) is made locally by a research script and never
 // committed or shipped; without it, game sprites and the game font are simply missing from the render.
@@ -9,6 +9,7 @@
 #include <d3d11.h>
 #include <windows.h>
 
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <map>
@@ -585,7 +586,7 @@ int main(int argc, char** argv)
             if (view.options && highlighted != 1) return 18;
         } else {
             md::mp::State s = FakeState(frame >= 60);
-            md::ui::DrawLeaderboard(s);
+            md::ui::DrawLeaderboard(s, mode == "technical");
             md::ui::DrawPauseHint();
         }
         ImGui::Render();
@@ -604,6 +605,25 @@ int main(int argc, char** argv)
         ctx->CopyResource(staging, rt);
         D3D11_MAPPED_SUBRESOURCE map;
         ctx->Map(staging, 0, D3D11_MAP_READ, 0, &map);
+        if ((mode == "leaderboard" || mode == "technical") && frame == 59) {
+            // Each player needs a legible place digit inside their own avatar,
+            // separate from the combo and percentage columns.
+            const int height = int(md::ui::CardHeight(float(bgH)));
+            const int badge = int(std::round(height*.45f));
+            for (int i = 0; i < 4; ++i) {
+                int bottom = (mode == "technical" ? int(275*k) : int(bgH*.097f)) + i*(height+int(std::round(height*.12f))) + height;
+                int ink = 0;
+                for (int y = bottom-badge+2; y < bottom-2; ++y) {
+                    auto* row = static_cast<unsigned char*>(map.pData) + y*map.RowPitch;
+                    for (int x = height-badge+2; x < height-2; ++x)
+                        if (row[4*x] > 120 && row[4*x+1] > 100) ++ink;
+                }
+                if (ink < 6*k*k) {
+                    fprintf(stderr,"missing place digit for row %d\n",i+1);
+                    return 27;
+                }
+            }
+        }
         if (mode == "vote" && ox >= 0) {
             static int dark;
             auto* row = static_cast<unsigned char*>(map.pData) + int(1025*k)*map.RowPitch;
